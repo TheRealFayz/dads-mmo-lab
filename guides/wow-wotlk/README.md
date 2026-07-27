@@ -1,286 +1,248 @@
-# ⚔️ World of Warcraft — Offline Private Server on Steam Deck
+# 🧙 WoW WotLK — Dad's MMO Lab
 
-> Run a fully featured WoW 3.3.5a (Wrath of the Lich King) server completely offline on your Steam Deck using AzerothCore and Docker.
+Run a fully offline **World of Warcraft: Wrath of the Lich King (3.3.5a)** private server on your own hardware — no subscription, no internet required after setup.
 
-**Difficulty:** Medium | **Time:** ~1.5 hours | **Storage:** ~15GB
+**Supported platforms:** Steam Deck (SteamOS) · Ubuntu / Debian / Linux Mint · Fedora · Windows 10/11 (WSL2)
 
----
-
-## 📋 What You'll Have When Done
-
-- A fully working WoW WotLK 3.3.5a private server running on your Steam Deck
-- Full single-player experience — all quests, dungeons, raids available
-- NPCBots to fill your party and raid groups (optional but awesome)
-- Works completely offline — on the couch, on a plane, anywhere
-- Launches from Steam game mode like any other game
+All servers run in **Docker** via [AzerothCore's official Docker compose setup](https://www.azerothcore.org/wiki/install-with-docker). We do not manage nor are we affiliated with AzerothCore — we simply provide a fully automated installer and management scripts for the AzerothCore WotLK + Playerbots server branch.
 
 ---
 
-## 🧰 Prerequisites
+## 🚀 Where Do I Start?
 
-Before starting, you'll need:
-
-1. **A WoW 3.3.5a client** — this is the game client files. You must obtain these yourself. Search for "WoW 3.3.5a client download" — many legal backups exist since this version is no longer sold by Blizzard.
-2. **Steam Deck in Desktop Mode** — press the STEAM button → Power → Switch to Desktop
-3. **At least 15GB free storage**
-4. **A keyboard and mouse** — highly recommended for this setup (Bluetooth works fine)
+| My platform | Start here |
+|---|---|
+| **Steam Deck and Machine** | [WoW-WotLK-HOWTO.md](./WoW-WotLK-HOWTO.md) — full install walkthrough with automated installer |
+| **Linux (Debian, Fedora, Bazzite, Ubuntu, PopOS!, Arch Linux, Mint)** | [WoW-WotLK-HOWTO.md](./WoW-WotLK-HOWTO.md) — server setup, account creation, daily use commands |
+| **Windows 10/11** | [DML-Windows-HOWTO.md](../DML-Windows/DML-Windows-HOWTO.md) — full Windows installer walkthrough |
+| **Want multiplayer (LAN or internet)?** | [WoW-Wotlk-NETWORKING.md](./WoW-Wotlk-NETWORKING.md) — firewall, port forwarding, connecting friends |
 
 ---
 
-## 🐋 Step 1 — Install Docker
+## 📚 Guides
 
-Open a terminal (Konsole) in Desktop Mode and run:
+### 🧰 Install & First-Time Setup
+
+#### [WoW-WotLK-HOWTO.md](./WoW-WotLK-HOWTO.md)
+**Steam Deck / Arch Linux**
+
+The full walkthrough for installing AzerothCore WotLK + Playerbots and managing your server. Steam Deck users get the fully automated installer script — Linux users will find the server management, account creation, and networking sections all apply directly.
+
+- **Steam Deck:** Runs the `install-wow-wotlk.sh` script — fully automated, hands-off build
+- Installs **AzerothCore WotLK** + **mod-playerbots** (1,600–2,000 AI players), compiled from source
+- Sets up a one-button **Gaming Mode launcher** in your Steam library (Steam Deck)
+- Walks through account creation, realmlist setup, and daily use
+- Includes the **Managing Your Server** section covering both `wow-manage.sh` and The Lab GUI
+- Covers troubleshooting, bot settings, and force-rebuild
+
+**Fedora / Bazzite**
+
+Go through the full install guide, but skip the Steam Deck-specific sections. The server management, account creation, and networking sections all apply directly. Use `install-wow-wotlk-fedora.sh` to install AzerothCore WotLK + Playerbots on Fedora systems.
+
+**Ubuntu / Debian / PopOS! / Linux Mint**
+
+Go through the full install guide, but skip the Steam Deck-specific sections. The server management, account creation, and networking sections all apply directly. Use `install-wow-wotlk-ubuntu.sh` to install AzerothCore WotLK + Playerbots on Ubuntu/Debian/PopOS!/Linux Mint systems.
+
+**Windows users:** See [DML-Windows-HOWTO.md](../DML-Windows/DML-Windows-HOWTO.md) for the Windows installer walkthrough.
+
+---
+
+#### [WoW-Wotlk-NETWORKING.md](./WoW-Wotlk-NETWORKING.md)
+**Platform: All (Steam Deck · Linux · Windows WSL2)**
+
+Everything you need to let other players connect to your server — on the same Wi-Fi (LAN) or over the internet.
+
+- **Part 1–2:** Open a terminal and start your server
+- **Part 3:** Find your local and public IP addresses
+- **Part 4:** Open firewall ports — platform-specific blocks for SteamOS, Fedora, Ubuntu/Debian, and Windows
+- **WSL2 portproxy:** How to forward ports from Windows into WSL2 (only needed if Docker binds to 127.0.0.1)
+- **6A — LAN setup:** Same Wi-Fi, no router changes needed
+- **6B — Internet play:** Port forwarding, static IP reservation, DuckDNS for dynamic IPs
+- **Troubleshooting:** Common LAN/internet connection problems and fixes
+
+---
+
+### 🖥️ Daily Use — Server Controls
+
+#### [WoW-WotLK-CONTROLS-1.md](./WoW-WotLK-CONTROLS-1.md)
+**Platform: All (Steam Deck · Ubuntu/Debian · Fedora · Windows WSL2)**
+
+Part 1 of the server management reference. If you need to start, stop, or manage accounts — this is the guide.
+
+- Platform table — how to open a terminal on each OS
+- Start / stop / restart commands for all three server variants (Base WoW, NPCBots, Playerbots)
+- What Docker is and how it works (plain English)
+- Container names and how to find them
+- Checking server status and reading live logs
+- Account creation, GM levels, and password management
+- Switching between server versions
+- Database backup and restore
+
+➡️ Continue to Part 2 after reading this.
+
+---
+
+#### [WoW-WotLK-CONTROLS-2.md](./WoW-WotLK-CONTROLS-2.md)
+**Platform: All (Steam Deck · Ubuntu/Debian · Fedora · Windows WSL2)**
+
+Part 2 of the server management reference. The GM console, in-game commands, and troubleshooting.
+
+- Full GM console guide — how to open it, how to exit safely, why Ctrl+C is dangerous
+- Common GM console commands (account create, delete, gmlevel)
+- In-game GM commands: teleport, level up, speed, gold, spawn items, time of day
+- **NPCBots commands** — spawn, party, roles, movement (NPCBots server variant only)
+- Troubleshooting: can't connect, won't start, Docker stopped after update, accidentally pressed Ctrl+C
+- **Terminal basics** — a short primer on navigating folders, reading files, running scripts
+
+---
+
+#### [WoW-WotLK-CREATE-ACCOUNTS.md](./WoW-WotLK-CREATE-ACCOUNTS.md)
+**Platform: All (Steam Deck · Ubuntu/Debian · Fedora · Windows WSL2)**
+
+A quick one-page reference for creating player accounts. Useful to bookmark and share with family members who need their own login.
+
+- Platform table for opening a terminal
+- Open the GM console, create an account, set GM level, exit safely
+- Copy-paste ready command block
+- Troubleshooting: account already exists, login not valid, password reset, server not found
+
+---
+
+## 🛠️ Scripts & Tools
+
+### `install-wow-wotlk.sh` — Automated Installer
+**Platform: Steam Deck**
+
+The installer script that `WoW-WotLK-HOWTO.md` walks you through. It automates the entire AzerothCore + Playerbots server build.
+
+**Version:** 1.2.0 | **What it does:**
+1. Installs Docker and Git if not already present
+2. Shows a build summary and asks you to confirm
+3. Clones and compiles AzerothCore WotLK + mod-playerbots (~2–4 hours)
+4. Waits for the worldserver to initialize, then guides you through account creation
+5. Creates the Gaming Mode launcher script and reference card
+
+Download it from this repo and run it on your Steam Deck — full instructions in [WoW-WotLK-HOWTO.md](./WoW-WotLK-HOWTO.md).
 
 ```bash
-# Install Docker using the community script
-curl -fsSL https://get.docker.com | sh
-
-# Add your user to the docker group
-sudo usermod -aG docker $USER
-
-# Start Docker service
-sudo systemctl enable docker
-sudo systemctl start docker
-
-# Verify it works
-docker --version
+chmod +x ~/Downloads/install-wow-wotlk.sh
+~/Downloads/install-wow-wotlk.sh
 ```
-
-> ⚠️ You may need to reboot after this step for group permissions to take effect.
 
 ---
 
-## 📁 Step 2 — Create Your Server Directory
+### `wow-manage.sh` — Interactive Server Manager
+**Platform: Steam Deck / Linux**
 
+A full-screen, menu-driven terminal script for managing your server after it's installed — no need to remember Docker commands.
+
+**Version:** 2.2.1 "ALE House Edition"
+
+**Download and run:**
 ```bash
-# Create a directory for your WoW server
-mkdir -p ~/wow-server
-cd ~/wow-server
+curl -o ~/Downloads/wow-manage.sh https://raw.githubusercontent.com/DadsMmoLab/dads-mmo-lab/main/guides/wow-wotlk/wow-manage.sh
+chmod +x ~/Downloads/wow-manage.sh
+~/Downloads/wow-manage.sh
 ```
+
+**Menus:**
+
+| Menu | What it does |
+|---|---|
+| **Server Controls** | Start, stop, restart, status, live logs, attach to console |
+| **Server Modifications** | Add/remove AzerothCore modules, ALE Lua mods, SQL mods |
+| **Configurations** | Set WoW client folder, configure AH Bot and ALE, rebuild the worldserver |
+
+Navigate with the numbers shown on screen. Press Enter with no input to go back.
 
 ---
 
-## 📝 Step 3 — Create the Docker Compose File
+### The Lab — GUI App
+**Platform: Steam Deck / Linux (AppImage)**
 
-Create a file called `docker-compose.yml` in your `~/wow-server` folder with the following content:
+A full graphical app for managing your server without a terminal — built for Gaming Mode and couch play.
 
-```yaml
-version: '3.8'
+**Download:** [github.com/0xVe1L/the-lab](https://github.com/0xVe1L/the-lab) — grab `TheLab.AppImage` from the latest release.
 
-services:
-  ac-database:
-    image: azerothcore/azerothcore:database
-    container_name: ac_database
-    environment:
-      MYSQL_ROOT_PASSWORD: password
-      MYSQL_DATABASE: acore_world
-    volumes:
-      - ac-database:/var/lib/mysql
-    restart: unless-stopped
-    networks:
-      - ac-network
+**Features:**
+- Start / stop / restart with a live, readable server console
+- **My Party** — build a 5-man bot group: pick class, role, spec, and level
+- **Item database** — search any item and mail it to your character
+- **Teleport** to any location or map coordinates
+- **Module management** — toggle AzerothCore modules and tune settings in-app
+- **Steam integration** — adds the server and WoW client to your Steam library automatically
+- Auto-shuts down when you close WoW
 
-  ac-worldserver:
-    image: azerothcore/azerothcore:worldserver
-    container_name: ac_worldserver
-    depends_on:
-      - ac-database
-    volumes:
-      - ./config:/azerothcore/env/dist/etc
-      - ./logs:/azerothcore/env/dist/logs
-    ports:
-      - "8085:8085"
-    restart: unless-stopped
-    networks:
-      - ac-network
-    stdin_open: true
-    tty: true
-
-  ac-authserver:
-    image: azerothcore/azerothcore:authserver
-    container_name: ac_authserver
-    depends_on:
-      - ac-database
-    ports:
-      - "3724:3724"
-    restart: unless-stopped
-    networks:
-      - ac-network
-
-volumes:
-  ac-database:
-
-networks:
-  ac-network:
-    driver: bridge
-```
+> **Already installed from this guide?** The Lab detects existing Dad's MMO Lab servers and migrates them in — your characters and data stay untouched.
 
 ---
 
-## 🚀 Step 4 — Start the Server
+## 🧪 ALE-Kegs — Lua Mods
 
-```bash
-cd ~/wow-server
+**Folder:** [`ALE-Kegs/`](./ALE-Kegs/)
 
-# Pull the images and start everything
-docker compose up -d
+ALE-Kegs are Eluna Lua mods adapted by Baerthe specifically for this WotLK installation, using the [AzerothCore Lua Engine (ALE)](https://github.com/azerothcore/mod-eluna). They are included in the repo for use with `wow-manage.sh`'s mod installer, but can be used independently.
 
-# Watch the logs to see when it's ready
-# (first launch takes 5-10 minutes to populate the database)
-docker logs -f ac_worldserver
-```
+> These mods are tuned for this specific install. They may need adjustments to work in other AzerothCore setups.
 
-You're looking for this line in the logs:
-```
-World of Warcraft Daemon -- Version ...
->> World initialized
-```
+### BlackMarketAuctionHouse
+**Folder:** [`ALE-Kegs/BlackMarketAuctionHouse/`](./ALE-Kegs/BlackMarketAuctionHouse/)
 
-When you see that — your server is running! ✅
+Adds a Black Market Auction House to WotLK — a feature originally introduced in Mists of Pandaria. Rare items and gear appear for sale at steep prices, creating a gold sink and rare gear economy on your server.
+
+Contents:
+- `BMAH.lua` — the mod (ALE version)
+- `BMAH_original.lua` — the unmodified original (reference/fallback)
+- `Client Files/` — client-side AddOn files (`BlackMarketUI`)
+- `sql/` — database SQL files required for the mod to function
 
 ---
 
-## 🔧 Step 5 — Configure Your WoW Client
+### SeasonOfDiscovery
+**Folder:** [`ALE-Kegs/SeasonOfDiscovery/`](./ALE-Kegs/SeasonOfDiscovery/)
 
-Navigate to your WoW 3.3.5a client folder and find the file called `realmlist.wtf`. Open it with a text editor and change it to:
+Adds Season of Discovery-inspired content and mechanics to your WotLK server — bringing SoD's discovery experience to Wrath of the Lich King.
 
-```
-set realmlist 127.0.0.1
-```
-
-Save the file.
-
----
-
-## 👤 Step 6 — Create Your Account
-
-With the server running, open a terminal and run:
-
-```bash
-# Access the world server console
-docker attach ac_worldserver
-
-# Create your account (replace USERNAME and PASSWORD)
-account create USERNAME PASSWORD
-
-# Give yourself GM permissions (optional but useful)
-account set gmlevel USERNAME 3 -1
-
-# Detach from console without stopping server
-# Press: Ctrl+P then Ctrl+Q
-```
+Contents:
+- `SOD.lua` — the mod (ALE version)
+- `SOD_original.lua` — the unmodified original (reference/fallback)
+- `Client Files/` — client-side files (Interface icons and locale data)
+- `Server Files/` — server-side DBC files
 
 ---
 
-## 🎮 Step 7 — Add to Steam and Play
+## 📦 legacy/
 
-1. Open Steam in Desktop Mode
-2. Click **Games** → **Add a Non-Steam Game**
-3. Browse to your WoW 3.3.5a client folder and select `Wow.exe`
-4. Right-click the new entry → **Properties**
-5. Under **Compatibility** → Check **Force the use of a specific Steam Play compatibility tool** → Select **Proton Experimental**
-6. Launch the game!
+**Folder:** [`legacy/`](./legacy/)
 
-At the login screen, enter the account credentials you created in Step 6.
+This folder contains the **old installer scripts** that were used before `install-wow-wotlk.sh` replaced them. They are kept for reference only — **do not use these for a fresh install.**
 
----
+| File | What it was |
+|---|---|
+| `install.sh` | Original combined installer |
+| `install-wow.sh` | Base WoW (no bots) installer |
+| `install-npcbots.sh` | NPCBots server installer |
+| `wow-gaming-mode.sh` | Old Gaming Mode setup script |
+| `wow-playerbots-launcher.sh` | Old Playerbots launcher |
+| `wow-npcbots-launcher.sh` | Old NPCBots launcher |
+| `docker-compose.yml` | Old compose file (uses pre-built images, not compiled) |
 
-## 🤖 Step 8 (Optional) — Add NPCBots for Solo Play
-
-NPCBots let you fill your party with AI companions so you can run dungeons and raids solo. This is what makes the offline experience truly shine.
-
-```bash
-# Stop your current server first
-docker compose down
-
-# The AzerothCore Docker image includes NPC bots
-# Enable them in your worldserver.conf:
-nano ~/wow-server/config/worldserver.conf
-```
-
-Find and set:
-```ini
-NpcBot.Enable = 1
-NpcBot.MaxBots = 5
-```
-
-Restart the server:
-```bash
-docker compose up -d
-```
-
-In-game, find any NpcBot trainer NPC to hire your companions.
+> **The legacy guides used pre-built AzerothCore Docker images** (pulled from Docker Hub) rather than compiling from source. The current installer compiles from source for full mod support including Playerbots.
 
 ---
 
-## 🛠️ Useful Commands
+## 🔗 External Links
 
-```bash
-# Start the server
-cd ~/wow-server && docker compose up -d
-
-# Stop the server
-cd ~/wow-server && docker compose down
-
-# Check if server is running
-docker ps
-
-# View server logs
-docker logs -f ac_worldserver
-
-# Access the GM console
-docker attach ac_worldserver
-```
+- [AzerothCore](https://github.com/azerothcore/azerothcore-wotlk) — the open-source WoW WotLK server
+- [AzerothCore Docker Install Guide](https://www.azerothcore.org/wiki/install-with-docker) — official Docker setup docs
+- [mod-playerbots](https://github.com/mod-playerbots/mod-playerbots) — AI player bots module
+- [The Lab GUI](https://github.com/0xVe1L/the-lab) — graphical server manager
+- [DuckDNS](https://www.duckdns.org/) — free dynamic DNS (for stable public hosting)
+- [portforward.com](https://portforward.com/) — router port forwarding help by model
 
 ---
 
-## 🔄 Auto-Start on Boot (Optional)
+*Part of the Dad's MMO Lab project — free forever.*
 
-If you want the server to start automatically when your Steam Deck boots:
-
-```bash
-sudo systemctl enable docker
-# Docker Compose services with restart: unless-stopped
-# will restart automatically when Docker starts
-```
-
----
-
-## ❓ Troubleshooting
-
-**Game says "Unable to connect"**
-- Make sure the server is running: `docker ps`
-- Check realmlist.wtf is set to `127.0.0.1`
-- Give the worldserver 5-10 minutes on first launch
-
-**Server crashes on startup**
-- Check logs: `docker logs ac_worldserver`
-- Make sure you have enough storage space: `df -h`
-
-**Can't log in with my account**
-- Double-check you ran the `account create` command
-- Account name and password are case-sensitive
-
-**Proton/WoW client crashes**
-- Try switching to Proton Experimental or GE-Proton
-- Make sure your client is specifically version 3.3.5a (build 12340)
-
----
-
-## 📺 Video Tutorial
-
-Prefer to watch? Full video walkthrough on YouTube:
-
-**▶️ [Watch the full video guide](https://youtube.com/@DadsMmoLab)** *(coming soon)*
-
----
-
-## 🙏 Credits
-
-- [AzerothCore](https://github.com/azerothcore/azerothcore-wotlk) — the incredible open source WoW emulator
-- [NPCBots Module](https://github.com/trickerer/Trinity-Bots) — solo play AI companions
-- The entire WoW emulator community for years of work
-
----
-
-*Part of the [Dad's MMO Lab](../../README.md) project.*
+**[youtube.com/@DadsMmoLab](https://youtube.com/@DadsMmoLab)**
+**[github.com/DadsMmoLab/dads-mmo-lab](https://github.com/DadsMmoLab/dads-mmo-lab)**
