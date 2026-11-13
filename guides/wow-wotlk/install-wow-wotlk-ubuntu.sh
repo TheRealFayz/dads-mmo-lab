@@ -5,7 +5,7 @@
 #
 #  https://github.com/DadsMmoLab/dads-mmo-lab
 #
-#  Version: 1.4.1 - Debian
+#  Version: 1.4.4 - Debian
 #
 #  Usage:
 #    chmod +x install-wow.sh
@@ -20,6 +20,20 @@
 #    6. Sets up the Gaming Mode launcher
 #
 #  Changelog:
+#    1.4.3 — Remove passwordless sudoers rule; add docker group consent
+#      - Removed the /etc/sudoers.d/docker-nopasswd NOPASSWD write. Membership
+#        in the docker group already grants root-equivalent access, so the
+#        sudoers rule only added attack surface with no benefit.
+#      - Added docker_group_consent(): warns that docker group membership is
+#        effectively root-equivalent and asks for explicit consent before
+#        joining. The installer no longer makes any privilege change silently.
+#    1.4.2 — Custom server files install location
+#      - Added choose_install_dir(): prompts user for a custom SERVER_DIR
+#        before the install begins (blank = keep default ~/wow-server-playerbots)
+#      - Useful for installing server files to an external drive or SD card;
+#        Docker containers still live on the main disk
+#      - Validates the chosen path: creates parent dir, checks write access,
+#        and verifies at least 15 GB free at the target location
 #    1.4.1 — Preflight dependency check
 #      - Added preflight_check(): inspects docker daemon, docker compose,
 #        docker buildx, git, and curl before the install begins
@@ -58,9 +72,9 @@
 #      - Heredoc launcher synced with standalone launcher scripts
 # ============================================================
 
-WIZARD_VERSION="1.4.1 - Debian"
+WIZARD_VERSION="1.4.4 - Debian"
 
-set -o pipefail
+set -euo pipefail
 
 # ─────────────────────────────────────────
 # COLORS
@@ -114,12 +128,187 @@ press_enter() {
 }
 
 # ─────────────────────────────────────────
+# DOCKER GROUP CONSENT
+# ─────────────────────────────────────────
+# Membership in the docker group is effectively root-equivalent: a member can
+# mount the host filesystem into a container and modify any file. We never
+# make this change silently — warn the user and ask once before joining.
+DOCKER_GROUP_CONSENT_DONE=0
+
+docker_group_consent() {
+    # Ask at most once per run.
+    if [[ "$DOCKER_GROUP_CONSENT_DONE" == "1" ]]; then
+        return 0
+    fi
+
+    # Already an active member of the docker group — nothing to change.
+    if id -nG "$USER" 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
+        DOCKER_GROUP_CONSENT_DONE=1
+        return 0
+    fi
+
+    echo ""
+    echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${WHITE}${BOLD} ⚠️  Docker Group Membership — Please Read${NC}"
+    echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo -e "  To let you run ${CYAN}docker${NC} without typing ${CYAN}sudo${NC} each time,"
+    echo -e "  the installer can add your user to the ${WHITE}docker${NC} group."
+    echo ""
+    echo -e "  ${RED}${BOLD}Heads up:${NC} membership in the docker group is effectively"
+    echo -e "  equivalent to full root access on this machine. A docker"
+    echo -e "  user can, for example, mount your entire disk inside a"
+    echo -e "  container and modify any file."
+    echo ""
+    echo -e "  For a personal, offline game server on your own device this"
+    echo -e "  is the standard, documented approach — but if you keep this"
+    echo -e "  machine locked down, you can skip it and run docker with"
+    echo -e "  ${CYAN}sudo${NC} instead."
+    echo ""
+    echo -e "  ${WHITE}This installer does NOT create any passwordless sudo rules.${NC}"
+    echo ""
+    if ! ask_yes_no "Add '$USER' to the docker group (grants root-equivalent access)?"; then
+        echo ""
+        print_warning "Skipped docker group membership."
+        print_info "You'll need to prefix docker commands with 'sudo'."
+        DOCKER_GROUP_CONSENT_DONE=1
+        return 1
+    fi
+    DOCKER_GROUP_CONSENT_DONE=1
+    return 0
+}
+
+enable_docker_sudo_wrapper() {
+    if [[ -n "${USER:-}" ]]; then
+        docker_group_consent && sudo usermod -aG docker "$USER" 2>/dev/null || true
+    fi
+    function docker() { sudo docker "$@"; }
+    export -f docker 2>/dev/null || true
+    print_info "Using sudo for Docker this session — works normally after next login"
+}
+
+# ─────────────────────────────────────────
 # CONFIGURATION
 # ─────────────────────────────────────────
 SERVER_DIR="$HOME/wow-server-playerbots"
 # Terminal detection — set globally so setup_gaming_mode and show_completion share state
 TERM_BIN=""
 TERM_ARGS=""
+
+# ─────────────────────────────────────────
+# CHOOSE INSTALL LOCATION
+# ─────────────────────────────────────────
+choose_install_dir() {
+    print_step "Choose Server Files Location"
+
+    local default_dir="$HOME/wow-server-playerbots"
+
+    echo ""
+    echo -e "  ${WHITE}${BOLD}Where should the server files be installed?${NC}"
+    echo ""
+    echo -e "  ${DIM}Default:${NC} ${CYAN}${default_dir}${NC}"
+    echo ""
+    echo -e "  ${WHITE}You can install the server files to a different location,${NC}"
+    echo -e "  ${WHITE}such as an external drive or SD card, to save space on${NC}"
+    echo -e "  ${WHITE}your main disk.${NC}"
+    echo ""
+    echo -e "  ${YELLOW}⚠️  Note: Docker containers (the compiled server images)${NC}"
+    echo -e "  ${YELLOW}always live on your main disk regardless of this choice.${NC}"
+    echo -e "  ${YELLOW}Only the source code, configs, and data files go here.${NC}"
+    echo ""
+    echo -e "  ${DIM}Leave blank and press ENTER to use the default location.${NC}"
+    echo -e "  ${DIM}Example custom path: /media/user/external/wow-server${NC}"
+    echo ""
+    echo -ne "  ${WHITE}Install path: ${NC}"
+    read -r user_input
+
+    if [[ -z "$user_input" ]]; then
+        SERVER_DIR="$default_dir"
+        print_info "Using default location: ${SERVER_DIR}"
+    else
+        # Expand ~ and ensure the path is absolute
+        user_input="${user_input/#\~/$HOME}"
+        if [[ "$user_input" != /* ]]; then
+            user_input="$(pwd)/$user_input"
+        fi
+        SERVER_DIR="$user_input"
+        print_info "Using custom location: ${SERVER_DIR}"
+    fi
+
+    # Canonicalize (resolves .., repeated slashes, trailing slash) so the safety
+    # checks below correctly handle /tmp/.., /, /tmp/ etc.
+    SERVER_DIR=$(realpath -m -- "$SERVER_DIR")
+    local _canon_default
+    _canon_default=$(realpath -m -- "$default_dir")
+
+    # Reject dangerous / well-known system roots
+    case "$SERVER_DIR" in
+        /|"$HOME"|/root|/tmp|/var|/etc|/usr|/boot|/proc|/sys|/dev)
+            print_error "Cannot use '${SERVER_DIR}' as the install location."
+            print_info "Choose a dedicated subdirectory (e.g. ${default_dir})."
+            exit 1
+            ;;
+    esac
+
+    # Reject if the destination already exists and is not a directory (incl. dangling symlinks)
+    if [[ ( -e "$SERVER_DIR" || -L "$SERVER_DIR" ) && ! -d "$SERVER_DIR" ]]; then
+        print_error "Install path exists but is not a directory: $SERVER_DIR"
+        exit 1
+    fi
+
+    # For custom (non-default) paths: require the parent to already exist.
+    # Don't silently mkdir deep paths — if a drive isn't mounted, that would
+    # install onto the main disk instead.
+    local parent_dir
+    parent_dir="$(dirname "$SERVER_DIR")"
+
+    if [[ "$SERVER_DIR" == "$_canon_default" ]]; then
+        mkdir -p "$parent_dir" 2>/dev/null || {
+            print_error "Cannot create directory: $parent_dir"
+            exit 1
+        }
+    elif [[ ! -d "$parent_dir" ]]; then
+        print_error "Parent directory does not exist: $parent_dir"
+        print_info "Make sure your external drive or SD card is mounted first, then re-run."
+        exit 1
+    fi
+
+    # Write probe using mktemp to avoid clobbering any existing user files
+    local _write_probe
+    _write_probe=$(mktemp "$parent_dir/.dml_probe_XXXXXX" 2>/dev/null) || {
+        print_error "Cannot write to: $parent_dir"
+        print_info "Check permissions or ensure the drive is mounted before running the installer."
+        exit 1
+    }
+    rm -f "$_write_probe"
+
+    # Check free space — probe SERVER_DIR if it already exists (may be a separate
+    # mount point with a different filesystem than its parent); otherwise probe parent.
+    local _space_probe
+    [[ -d "$SERVER_DIR" ]] && _space_probe="$SERVER_DIR" || _space_probe="$parent_dir"
+
+    local avail_gb
+    avail_gb=$(df -BG "$_space_probe" 2>/dev/null | awk 'NR==2 {print $4}' | sed 's/G//' | tr -d ' ') || true
+    if [[ -z "$avail_gb" ]]; then
+        print_error "Could not determine free space at ${_space_probe}. Cannot verify the 15 GB requirement."
+        exit 1
+    fi
+    if [[ "$avail_gb" -lt 15 ]]; then
+        print_error "Not enough space at ${_space_probe}. Need at least 15 GB, found ${avail_gb} GB."
+        exit 1
+    fi
+    print_success "Install location OK — ${avail_gb} GB available at ${_space_probe}"
+
+    echo ""
+    echo -e "  ${WHITE}${BOLD}Server files will be installed to:${NC}"
+    echo -e "  ${CYAN}${SERVER_DIR}${NC}"
+    echo ""
+    if ! ask_yes_no "Confirm this install location?"; then
+        echo ""
+        print_info "Re-run the installer to choose a different location."
+        exit 0
+    fi
+}
 
 # ─────────────────────────────────────────
 # SYSTEM CHECKS
@@ -193,18 +382,173 @@ check_system() {
 }
 
 # ─────────────────────────────────────────
+# DEPENDENCY DIAGNOSTIC
+# ─────────────────────────────────────────
+# Usage: diagnose_dep_failure "docker" "docker compose" ...
+diagnose_dep_failure() {
+    local _deps=("$@")
+    echo ""
+    echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${WHITE}${BOLD} 🔍 Dependency Diagnostic Report${NC}"
+    echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "  ${RED}Failed:${NC} ${_deps[*]}"
+
+    echo ""
+    echo -e "${WHITE}── System environment ─────────────────────────────${NC}"
+    echo -e "  HOME=${HOME}   USER=${USER}"
+    echo -e "  OS: $(lsb_release -ds 2>/dev/null || grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d= -f2 || echo 'unknown')"
+    echo -e "  DOCKER_CONFIG=${DOCKER_CONFIG:-'(not set, defaults to ~/.docker)'}"
+    echo -e "  DOCKER_CLI_PLUGIN_HOME=${DOCKER_CLI_PLUGIN_HOME:-'(not set)'}"
+    echo -e "  XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-'(not set)'}"
+
+    local _dep
+    for _dep in "${_deps[@]}"; do
+        echo ""
+        echo -e "${WHITE}── Diagnosing: ${YELLOW}${_dep}${NC} ──────────────────────────────${NC}"
+
+        case "$_dep" in
+        "docker")
+            echo -e "  ${WHITE}Binary:${NC}"
+            command -v docker 2>/dev/null && ls -la "$(command -v docker)" 2>/dev/null \
+                || echo "  docker binary not found in PATH"
+            echo -e "  ${WHITE}dpkg status (docker-ce / docker.io):${NC}"
+            dpkg -l docker-ce docker.io 2>/dev/null | grep -E "^[uihr]" \
+                || echo "  (neither docker-ce nor docker.io installed)"
+            echo -e "  ${WHITE}apt-cache policy docker-ce:${NC}"
+            apt-cache policy docker-ce 2>/dev/null | head -6 || echo "  (apt-cache unavailable)"
+            echo -e "  ${WHITE}Docker daemon status:${NC}"
+            sudo systemctl status docker 2>/dev/null | head -8 || echo "  (systemctl unavailable)"
+            echo -e "  ${WHITE}Docker socket:${NC}"
+            ls -la /var/run/docker.sock 2>/dev/null || echo "  /var/run/docker.sock not found"
+            ;;
+        "docker compose")
+            echo -e "  ${WHITE}Raw command output:${NC}"
+            docker compose version 2>&1 || true
+            echo -e "  ${WHITE}Plugin locations:${NC}"
+            local _ecfg="${DOCKER_CONFIG:-$HOME/.docker}"
+            for _dir in "/usr/lib/docker/cli-plugins" "/usr/local/lib/docker/cli-plugins" \
+                        "/usr/libexec/docker/cli-plugins" "${_ecfg}/cli-plugins"; do
+                [[ -f "$_dir/docker-compose" ]] \
+                    && echo -e "  ${GREEN}FOUND:${NC} $(ls -la "$_dir/docker-compose" 2>/dev/null)" \
+                    || echo -e "  ${DIM}ABSENT: $_dir/docker-compose${NC}"
+            done
+            echo -e "  ${WHITE}dpkg package:${NC}"
+            dpkg -l docker-compose-plugin 2>/dev/null | grep -E "^[uihr]" \
+                || echo "  (docker-compose-plugin not installed)"
+            ;;
+        "docker buildx")
+            echo -e "  ${WHITE}Raw command output:${NC}"
+            command docker buildx version 2>&1 || true
+            echo -e "  ${WHITE}Plugin locations:${NC}"
+            local _ecfg="${DOCKER_CONFIG:-$HOME/.docker}"
+            for _dir in "/usr/lib/docker/cli-plugins" "/usr/local/lib/docker/cli-plugins" \
+                        "/usr/libexec/docker/cli-plugins" "${_ecfg}/cli-plugins"; do
+                [[ -f "$_dir/docker-buildx" ]] \
+                    && echo -e "  ${GREEN}FOUND:${NC} $(ls -la "$_dir/docker-buildx" 2>/dev/null)" \
+                    || echo -e "  ${DIM}ABSENT: $_dir/docker-buildx${NC}"
+            done
+            echo -e "  ${WHITE}dpkg package:${NC}"
+            dpkg -l docker-buildx-plugin 2>/dev/null | grep -E "^[uihr]" \
+                || echo "  (docker-buildx-plugin not installed)"
+            echo -e "  ${WHITE}dpkg file integrity:${NC}"
+            local _dpkg_verify
+            _dpkg_verify=$(dpkg --verify docker-buildx-plugin 2>/dev/null)
+            local _dpkg_rc=$?
+            if [[ $_dpkg_rc -ne 0 ]]; then
+                echo "  Package missing or dpkg verify unavailable"
+            elif [[ -z "$_dpkg_verify" ]]; then
+                echo "  OK (all files intact)"
+            else
+                echo "  Altered files detected:"
+                echo "  $_dpkg_verify"
+            fi
+            ;;
+        "git")
+            command -v git 2>/dev/null || echo "  git not found in PATH"
+            dpkg -l git 2>/dev/null | grep -E "^[uihr]" || echo "  git not in dpkg database"
+            ;;
+        "curl")
+            command -v curl 2>/dev/null || echo "  curl not found in PATH"
+            dpkg -l curl 2>/dev/null | grep -E "^[uihr]" || echo "  curl not in dpkg database"
+            ;;
+        *)
+            command -v "$_dep" 2>/dev/null || echo "  '$_dep' not found in PATH"
+            ;;
+        esac
+    done
+
+    echo ""
+    echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${WHITE}${BOLD}  📋 Install log saved to:${NC}"
+    echo -e "  ${CYAN}${INSTALL_LOG}${NC}"
+    echo ""
+    echo -e "${WHITE}  To report this issue, upload the log file to:${NC}"
+    echo -e "  ${CYAN}https://github.com/DadsMmoLab/dads-mmo-lab/issues${NC}"
+    echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+}
+
+# ─────────────────────────────────────────
 # INSTALL DOCKER
 # ─────────────────────────────────────────
+install_buildx() {
+    if command docker buildx version &>/dev/null 2>&1; then
+        return 0
+    fi
+    print_info "Installing docker-buildx-plugin..."
+    sudo apt-get update -qq 2>/dev/null || true
+    if sudo apt-get install -y docker-buildx-plugin 2>/dev/null; then
+        print_success "docker-buildx-plugin installed!"
+    else
+        print_warning "apt install of docker-buildx-plugin failed — trying Docker CLI plugin fallback..."
+        local arch
+        arch=$(uname -m)
+        [[ "$arch" == "x86_64" ]] && arch="amd64"
+        [[ "$arch" == "aarch64" ]] && arch="arm64"
+        local plugin_dir="$HOME/.docker/cli-plugins"
+        mkdir -p "$plugin_dir"
+        if curl -fsSL "https://github.com/docker/buildx/releases/download/v0.23.0/buildx-v0.23.0.linux-${arch}" \
+                -o "$plugin_dir/docker-buildx" 2>/dev/null; then
+            chmod +x "$plugin_dir/docker-buildx"
+            print_success "docker-buildx plugin installed to ~/.docker/cli-plugins/"
+        else
+            print_warning "Could not auto-install docker-buildx — the installer cannot continue without it."
+            print_info "Install manually with: sudo apt-get install docker-buildx-plugin  then re-run this script."
+        fi
+    fi
+}
+
 install_docker() {
     # Check for working Docker CE with Compose plugin
-    if command -v docker &>/dev/null && docker ps &>/dev/null 2>&1; then
-        if docker compose version &>/dev/null 2>&1; then
-            print_success "Docker (with Compose plugin) already installed and running"
-            return 0
-        else
+    if command -v docker &>/dev/null; then
+        if docker ps &>/dev/null 2>&1; then
+            if docker compose version &>/dev/null 2>&1; then
+                install_buildx
+                print_success "Docker (with Compose plugin) already installed and running"
+                return 0
+            fi
             print_warning "Docker is running but the Compose plugin is missing."
             print_info "Attempting to install docker-compose-plugin..."
+            sudo apt-get update -qq 2>/dev/null || true
             if sudo apt-get install -y docker-compose-plugin; then
+                print_success "docker-compose-plugin installed!"
+                return 0
+            else
+                print_error "Could not install docker-compose-plugin. Check your Docker CE repo setup."
+                exit 1
+            fi
+        elif sudo docker ps &>/dev/null 2>&1; then
+            if sudo docker compose version &>/dev/null 2>&1; then
+                install_buildx
+                enable_docker_sudo_wrapper
+                print_success "Docker (with Compose plugin) already installed and running"
+                return 0
+            fi
+            print_warning "Docker is running but the Compose plugin is missing."
+            print_info "Attempting to install docker-compose-plugin..."
+            sudo apt-get update -qq 2>/dev/null || true
+            if sudo apt-get install -y docker-compose-plugin; then
+                enable_docker_sudo_wrapper
                 print_success "docker-compose-plugin installed!"
                 return 0
             else
@@ -305,7 +649,7 @@ https://download.docker.com/linux/${DOCKER_REPO_DISTRO} ${CODENAME} stable" | \
         exit 1
     fi
 
-    sudo usermod -aG docker "$USER"
+    docker_group_consent && sudo usermod -aG docker "$USER" 2>/dev/null || true
     sleep 2
 
     sudo systemctl daemon-reload 2>/dev/null || \
@@ -320,19 +664,16 @@ https://download.docker.com/linux/${DOCKER_REPO_DISTRO} ${CODENAME} stable" | \
 
     sleep 3
 
-    # Add passwordless sudo for docker so it works immediately
-    # without requiring logout — fixes "permission denied" on docker socket
-    print_info "Setting up Docker permissions..."
-    echo "$USER ALL=(ALL) NOPASSWD: /usr/bin/docker" | \
-        sudo tee /etc/sudoers.d/docker-nopasswd > /dev/null 2>&1 || true
-    sudo chmod 0440 /etc/sudoers.d/docker-nopasswd 2>/dev/null || true
+    # docker group membership is enough for a passwordless 'docker' once the
+    # group activates at next login. We intentionally do NOT write any
+    # /etc/sudoers.d NOPASSWD rule — the docker group already grants
+    # root-equivalent access, so a sudoers rule only adds attack surface.
+    print_info "Docker permissions configured (docker group membership only)."
 
     # If docker still not accessible without sudo — wrap it
     if ! docker ps &>/dev/null 2>&1; then
         if sudo docker ps &>/dev/null 2>&1; then
-            function docker() { sudo docker "$@"; }
-            export -f docker 2>/dev/null || true
-            print_info "Using sudo for Docker — will work normally after next login"
+            enable_docker_sudo_wrapper
         else
             print_error "Docker failed to start. Try rebooting and running again."
             exit 1
@@ -399,13 +740,16 @@ preflight_check() {
     print_step "Preflight Check — System Dependencies"
 
     local docker_ok=false docker_compose_ok=false docker_buildx_ok=false
-    local git_ok=false curl_ok=false all_ok=true
+    local git_ok=false curl_ok=false all_ok=true docker_via_sudo=false
 
     # ── docker daemon ────────────────────────────────────────────────
     # Require unprivileged access — install_docker handles permission setup
     # when the daemon is running but the user isn't in the docker group yet.
     if command -v docker &>/dev/null && docker ps &>/dev/null 2>&1; then
         docker_ok=true
+    elif command -v docker &>/dev/null && sudo docker ps &>/dev/null 2>&1; then
+        docker_ok=true
+        docker_via_sudo=true
     else
         all_ok=false
     fi
@@ -413,14 +757,20 @@ preflight_check() {
     # ── docker compose plugin ────────────────────────────────────────
     # Only accept the plugin subcommand (`docker compose`); the legacy
     # standalone `docker-compose` binary is never used by this script.
-    if docker compose version &>/dev/null 2>&1; then
+    if [[ "$docker_via_sudo" == "true" ]]; then
+        if sudo docker compose version &>/dev/null 2>&1; then
+            docker_compose_ok=true
+        else
+            all_ok=false
+        fi
+    elif docker compose version &>/dev/null 2>&1; then
         docker_compose_ok=true
     else
         all_ok=false
     fi
 
     # ── docker buildx ────────────────────────────────────────────────
-    if docker buildx version &>/dev/null 2>&1; then
+    if command docker buildx version &>/dev/null 2>&1; then
         docker_buildx_ok=true
     else
         all_ok=false
@@ -462,6 +812,9 @@ preflight_check() {
     echo ""
 
     if [[ "$all_ok" == "true" ]]; then
+        if [[ "$docker_via_sudo" == "true" ]]; then
+            enable_docker_sudo_wrapper
+        fi
         print_success "All dependencies satisfied — ready to build!"
         return 0
     fi
@@ -491,17 +844,67 @@ preflight_check() {
     fi
 
     # ── Re-verify after install ──────────────────────────────────────
+    if ! command docker buildx version &>/dev/null 2>&1; then
+        install_buildx
+    fi
+
     print_info "Verifying all dependencies are now available..."
+    echo ""
+
     local failed=()
-    command -v docker &>/dev/null || failed+=("docker")
-    docker compose version &>/dev/null 2>&1 || failed+=("docker compose")
-    docker buildx version &>/dev/null 2>&1 || failed+=("docker buildx")
-    command -v git &>/dev/null || failed+=("git")
-    command -v curl &>/dev/null || failed+=("curl")
+
+    if command -v docker &>/dev/null; then
+        print_success "docker binary:    $(command -v docker)"
+    else
+        print_error  "docker binary:    NOT FOUND"
+        failed+=("docker")
+    fi
+
+    local _compose_ver
+    if [[ "$docker_via_sudo" == "true" ]]; then
+        _compose_ver=$(sudo docker compose version 2>&1) && _compose_ok=true || _compose_ok=false
+    else
+        _compose_ver=$(docker compose version 2>&1) && _compose_ok=true || _compose_ok=false
+    fi
+    if [[ "${_compose_ok}" == "true" ]]; then
+        print_success "docker compose:   $(echo "$_compose_ver" | head -1)"
+    else
+        print_error  "docker compose:   NOT AVAILABLE"
+        print_info   "  Raw output: $_compose_ver"
+        failed+=("docker compose")
+    fi
+
+    local _buildx_ver
+    if _buildx_ver=$(command docker buildx version 2>&1); then
+        print_success "docker buildx:    $_buildx_ver"
+    else
+        print_error  "docker buildx:    NOT AVAILABLE"
+        print_info   "  Raw output: $_buildx_ver"
+        failed+=("docker buildx")
+    fi
+
+    if command -v git &>/dev/null; then
+        print_success "git:              $(git --version 2>/dev/null)"
+    else
+        print_error  "git:              NOT FOUND"
+        failed+=("git")
+    fi
+
+    if command -v curl &>/dev/null; then
+        print_success "curl:             $(curl --version 2>/dev/null | head -1)"
+    else
+        print_error  "curl:             NOT FOUND"
+        failed+=("curl")
+    fi
+
+    echo ""
 
     if [[ ${#failed[@]} -gt 0 ]]; then
         print_error "The following dependencies could not be installed: ${failed[*]}"
-        print_info "Install them manually and re-run this script."
+        echo ""
+        print_warning "Running diagnostics for failed dependencies..."
+        diagnose_dep_failure "${failed[@]}"
+        print_error "Automatic installation failed. Check the output above for errors, then re-run this script."
         exit 1
     fi
 
@@ -560,7 +963,7 @@ install_server() {
         print_success "Compiled images already found in $SERVER_DIR"
         print_info "Skipping compile — reusing your existing build."
         print_info "To force a fresh compile, remove the server folder:"
-        print_info "  sudo rm -rf $SERVER_DIR"
+        print_info "  sudo rm -rf \"$SERVER_DIR\""
         cd "$SERVER_DIR" || exit 1
         docker compose up -d 2>&1 | tail -5
         return 0
@@ -669,7 +1072,7 @@ wait_for_server() {
             2>/dev/null | grep -i "worldserver" | head -1)
 
         if [ -n "$WORLD_CONTAINER" ]; then
-            if docker logs "$WORLD_CONTAINER" \
+            if docker logs --tail 100 "$WORLD_CONTAINER" \
                 2>/dev/null | grep -q "ready\.\.\."; then
                 READY=1
                 break
@@ -688,7 +1091,7 @@ wait_for_server() {
         print_success "Server is READY! ⚔️"
     else
         print_warning "Server is taking longer than expected."
-        print_info "Check progress: docker logs -f $WORLD_CONTAINER"
+        print_info "Check progress: docker logs -f \"$WORLD_CONTAINER\""
         print_info "Wait for 'ready...' then create accounts manually."
     fi
 }
@@ -810,7 +1213,7 @@ WORLD_CONTAINER=""
 while [ \$ELAPSED -lt \$TIMEOUT ]; do
     WORLD_CONTAINER=\$(docker ps --format '{{.Names}}' 2>/dev/null | grep -i "worldserver" | head -1)
     if [ -n "\$WORLD_CONTAINER" ]; then
-        if docker logs "\$WORLD_CONTAINER" 2>/dev/null | grep -q "ready\.\.\."; then
+        if docker logs --tail 100 "\$WORLD_CONTAINER" 2>/dev/null | grep -q "ready\.\.\."; then
             READY=1
             break
         fi
@@ -918,9 +1321,9 @@ REALMLIST (in your WoW client folder):
   Set to: set realmlist 127.0.0.1
 
 USEFUL COMMANDS:
-  Start:   cd ${SERVER_DIR} && docker compose up -d
-  Stop:    cd ${SERVER_DIR} && docker compose down
-  Logs:    cd ${SERVER_DIR} && docker compose logs -f
+  Start:   cd "${SERVER_DIR}" && docker compose up -d
+  Stop:    cd "${SERVER_DIR}" && docker compose down
+  Logs:    cd "${SERVER_DIR}" && docker compose logs -f
   Console: docker attach \$(docker ps --format '{{.Names}}' | grep worldserver | head -1)
     (Exit safely: Ctrl+P then Ctrl+Q. NOT Ctrl+C.)
 
@@ -937,6 +1340,58 @@ INFO
 # ─────────────────────────────────────────
 # DONE
 # ─────────────────────────────────────────
+# ─────────────────────────────────────────
+# POST-INSTALL RESOURCES
+# ─────────────────────────────────────────
+post_install_resources() {
+    echo ""
+    echo -e "${GOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${WHITE}${BOLD} STEP D — Resources & Server Management${NC}"
+    echo -e "${GOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo -e "  ${WHITE}The README covers everything you need next:${NC}"
+    echo -e "    • Networking (LAN / online play / port forwarding)"
+    echo -e "    • Server commands and GM tools"
+    echo -e "    • Playerbot configuration"
+    echo -e "    • Troubleshooting and FAQ"
+    echo ""
+    echo -e "  ${CYAN}${BOLD}https://github.com/DadsMmoLab/dads-mmo-lab${NC}"
+    echo ""
+    if ask_yes_no "Open the GitHub README in your browser now?"; then
+        if command -v xdg-open &>/dev/null; then
+            xdg-open "https://github.com/DadsMmoLab/dads-mmo-lab" &>/dev/null &
+            print_success "Opening browser..."
+        else
+            print_info "Open this URL in your browser:"
+            echo -e "  ${CYAN}https://github.com/DadsMmoLab/dads-mmo-lab${NC}"
+        fi
+    fi
+    echo ""
+    echo -e "${GOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo -e "  ${WHITE}${BOLD}wow-manage.sh${NC} is a post-install management tool:"
+    echo -e "    • Start / stop / restart the server"
+    echo -e "    • View live server logs"
+    echo -e "    • Add or remove modules (AH Bot, Solocraft, Transmog…)"
+    echo -e "    • Attach to the worldserver console"
+    echo ""
+    echo -e "  After downloading, run it any time with:"
+    echo -e "  ${GREEN}bash ~/wow-manage.sh${NC}"
+    echo ""
+    if ask_yes_no "Download wow-manage.sh to your home folder now?"; then
+        local manage_url="https://raw.githubusercontent.com/DadsMmoLab/dads-mmo-lab/main/guides/wow-wotlk/wow-manage.sh"
+        if curl -fsSL "$manage_url" -o "$HOME/wow-manage.sh"; then
+            chmod +x "$HOME/wow-manage.sh"
+            print_success "Downloaded to ~/wow-manage.sh"
+            print_info "Run it any time with: bash ~/wow-manage.sh"
+        else
+            print_error "Download failed. Get it manually from:"
+            echo -e "  ${CYAN}https://github.com/DadsMmoLab/dads-mmo-lab${NC}"
+        fi
+    fi
+    echo ""
+}
+
 show_completion() {
     echo ""
     echo -e "${GOLD}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
@@ -1042,6 +1497,19 @@ fi
 
 check_system
 
+# ─────────────────────────────────────────
+# SESSION LOGGING
+# ─────────────────────────────────────────
+INSTALL_LOG="${HOME}/dads-mmo-lab-install-$(date +%Y%m%d-%H%M%S).log"
+if ! : > "$INSTALL_LOG" 2>/dev/null; then
+    echo -e "${YELLOW}⚠️  Could not create log file at ${INSTALL_LOG} — continuing without logging.${NC}"
+    INSTALL_LOG="/dev/null"
+fi
+exec > >(tee -a "$INSTALL_LOG") 2>&1
+[[ "$INSTALL_LOG" != "/dev/null" ]] && \
+    echo -e "${DIM}📋 Logging this session to: ${INSTALL_LOG}${NC}" && \
+    echo -e "${DIM}   Upload this file if you need help at: github.com/DadsMmoLab/dads-mmo-lab/issues${NC}"
+
 echo ""
 echo -e "\033[1;33m⚠️  This installer needs sudo access for:\033[0m"
 echo -e "\033[1;33m   • Installing Docker (if not present)\033[0m"
@@ -1057,9 +1525,11 @@ SUDO_KEEPALIVE_PID=$!
 trap "kill $SUDO_KEEPALIVE_PID 2>/dev/null; exit" EXIT INT TERM
 
 preflight_check
+choose_install_dir
 show_summary
 install_server
 wait_for_server
 create_accounts
 setup_gaming_mode
 show_completion
+post_install_resources

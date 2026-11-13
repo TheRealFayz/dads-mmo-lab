@@ -23,12 +23,14 @@
 #
 #  Usage:
 #    chmod +x wow-manage.sh
-#    ./wow-manage.sh
+#    bash wow-manage.sh
+#
+#  This is a Bash script. Do not run it with `sh wow-manage.sh`.
 #
 #  https://github.com/DadsMmoLab/dads-mmo-lab
 # ============================================================
 
-MANAGER_VERSION="2.2.1 - ALE House Edition"
+MANAGER_VERSION="2.2.8 - ALE Tavern Edition"
 
 set -o pipefail
 
@@ -43,13 +45,13 @@ GOLD='\033[38;5;220m'; DIM='\033[2m'
 # Layout modes (1-indexed rows):
 #
 #   Full-logo mode  (_IN_MENU=false, e.g. intro / first-run):
-#     Rows 1–9  : 8-line logo + animation   →  MENU_START_ROW=15
+#     Rows 1-9  : 8-line logo + animation   →  MENU_START_ROW=15
 #
 #   Slim-banner mode  (_IN_MENU=true, i.e. any menu screen):
-#     Rows 1–4  : 4-row compact banner      →  MENU_START_ROW=5
+#     Rows 1-4  : 4-row compact banner      →  MENU_START_ROW=5
 #
 #   Narrow-fallback mode  (terminal width < 80 cols):
-#     Rows 1–5  : minimal header            →  MENU_START_ROW=6
+#     Rows 1-5  : minimal header            →  MENU_START_ROW=6
 #
 MENU_START_ROW=15
 _TERM_LINES=24
@@ -210,6 +212,7 @@ _open_text_file() {
 
 _screen_int_handler() {
     if [ "$_ALLOW_INT_EXIT" = true ]; then
+        stop_logo_animation
         printf '\033[r\033[?1049l\033[?25h'
         exit 0
     fi
@@ -218,8 +221,21 @@ _screen_int_handler() {
 
 _screen_term_handler() {
     # SIGTERM always restores the terminal and exits cleanly.
+    stop_logo_animation
     printf '\033[r\033[?1049l\033[?25h'
     exit 0
+}
+
+# Restore the normal screen buffer immediately (idempotent). Anything printed
+# while _IN_ALT_SCREEN is true vanishes the instant the EXIT trap flips back
+# to the main buffer — call this BEFORE printing a fatal error and exiting,
+# or the message disappears and the script looks like it silently crashed.
+_leave_alt_screen() {
+    if $_IN_ALT_SCREEN; then
+        tput smam 2>/dev/null || true
+        printf '\033[r\033[?1049l\033[?25h'
+        _IN_ALT_SCREEN=false
+    fi
 }
 
 # Draw the logo + subtitle bar statically (full clear + redraw).
@@ -265,6 +281,10 @@ _setup_screen() {
     if ! $_IN_ALT_SCREEN; then
         printf '\033[?1049h'
         _IN_ALT_SCREEN=true
+        # Register the EXIT trap as soon as we enter the alt screen so any
+        # subsequent exit (e.g. "no installation found") restores the terminal
+        # before printing its error message to the normal screen buffer.
+        trap 'tput smam 2>/dev/null || true; printf "\033[r\033[?1049l\033[?25h"' EXIT
     fi
     _get_term_size
     if [ "$_IN_MENU" = true ]; then
@@ -284,7 +304,6 @@ _setup_screen() {
 # then freezes the logo statically for the rest of the session.
 start_logo_animation() {
     _setup_screen
-    trap 'tput smam 2>/dev/null || true; printf "\033[r\033[?1049l\033[?25h"' EXIT
     trap '_screen_int_handler' INT
     trap '_screen_term_handler' TERM
     trap '_handle_resize' WINCH
@@ -424,7 +443,7 @@ _offer_npc_in_capitals() {
     echo -e "  ${WHITE}In-game GM:${RST}  ${CYAN}.npc add $npc_entry 1 $og_x $og_y 17.5 4.5${RST}"
     echo -e "  ${WHITE}WS console:${RST}  ${CYAN}npc add $npc_entry 1 $og_x $og_y 17.5 4.5${RST}"
     echo ""
-    print_info "Access the worldserver console via option 13 from the main menu."
+    print_info "Access the worldserver console via Server Controls → 6 (Attach to console)."
     print_info "If the NPC lands in a bad spot, use .npc delete (in-game) or"
     print_info "npc delete (console) then re-place with your own coordinates."
     echo ""
@@ -508,6 +527,18 @@ _cmd_block_for() {
                 '[GM] .ahbotoptions alliance <n>     — Configure Alliance AH separately' \
                 '[GM] .ahbotoptions horde <n>        — Configure Horde AH separately'
             ;;
+        mod-ah-bot-plus)
+            printf '%s\n' \
+                'AHbot Plus (Enhanced Auction House Bot)' \
+                'A complete, drop-rate-aware replacement for the original AH Bot. Features: buyer + seller modes, item prices driven by in-game drop rates (makes rare items truly rare on the AH), advanced listing rules, complete item value overrides, vendor-price-aware pricing, and bid/price randomization. Fully configurable via mod_ahbot.conf — no SQL settings needed.' \
+                '' \
+                'IMPORTANT: AHbot Plus is incompatible with the original AH Bot. Remove mod-ah-bot first.' \
+                '' \
+                'Commands (GM Rank 3+ only):' \
+                '[GM] .ahbot reload              — Reload AHbot configuration from mod_ahbot.conf' \
+                '[GM] .ahbot empty               — Clear all bot-posted auctions from all auction houses' \
+                '[GM] .ahbot update              — Force an immediate buy/sell update cycle'
+            ;;
         mod-autobalance)
             printf '%s\n' \
                 'AutoBalance' \
@@ -569,6 +600,39 @@ _cmd_block_for() {
                 'Configuration: TalentButton.Enable = 1 in mod_talentbutton.conf' \
                 '' \
                 'Commands: (none — talent reset button available in the in-game talent UI)'
+            ;;
+        mod-profession-progression)
+            printf '%s\n' \
+                'Profession Progression' \
+                'Unlocks additional primary profession slots as players level their skills. Players start' \
+                'with 2 slots. When the top two professions both reach 75, a 3rd slot opens. At 150, a 4th.' \
+                'Each subsequent pair unlocks the next when both reach the current era skill cap.' \
+                '' \
+                'Era caps and active profession pools are configurable:' \
+                '  Vanilla (stage 0): cap 300, 9 professions (Alchemy, BS, Enchanting, Engineering,' \
+                '                    Herbalism, Leatherworking, Mining, Skinning, Tailoring)' \
+                '  TBC    (stage 1): cap 375, adds Jewelcrafting (10 total)' \
+                '  Wrath  (stage 2): cap 425, adds Inscription (11 total)' \
+                '' \
+                'Commands: (none — slot unlocks fire automatically on skill-up events)'
+            ;;
+        mod-mount-scaling)
+            printf '%s\n' \
+                'Mount Scaling' \
+                'Replaces the fixed mount-speed tiers with smooth, level-based speed scaling.' \
+                'Apprentice Riding can be learned at level 1 (down from 20) and mounts get' \
+                'progressively faster as you level, in real time while mounted. Journeyman,' \
+                'Expert, and Artisan tiers keep their level requirements but scale within tier.' \
+                '' \
+                'Speed caps: Apprentice 100% @ L40, Journeyman 150% @ L60,' \
+                'Expert (flying) 200% @ L70, Artisan (flying) 280% @ L80. All formula values' \
+                'are configurable in mount_scaling.conf.' \
+                '' \
+                'SQL (auto-applied) lowers Apprentice Riding + ground-mount item level reqs to 1.' \
+                'NOTE: after the SQL applies, players must delete their client Cache folder' \
+                '(Cache/WDB/enUS/itemcache.wdb) for the item level change to show client-side.' \
+                '' \
+                'Commands: (none — speed scales automatically; test with GM .learn / .levelup)'
             ;;
         mod-individual-progression)
             printf '%s\n' \
@@ -772,28 +836,28 @@ _cmd_block_for() {
         buff-mobs)
             printf '%s\n' \
                 'Buff Mobs (SQL Mod)' \
-                'Increases all creature HP, damage, armor, and attack speed (HP×2, DMG×1.5, ARM×1.5) for a more challenging experience. Mutually exclusive with Nerf Mobs, XBuff Mobs, and Baby Mobs.' \
+                'Increases all creature HP, damage, armor, and attack speed (HPx2, DMGx1.5, ARMx1.5) for a more challenging experience. Mutually exclusive with Nerf Mobs, XBuff Mobs, and Baby Mobs.' \
                 '' \
                 'Commands: (none — database multipliers applied to creature_template)'
             ;;
         xbuff-mobs)
             printf '%s\n' \
                 'XBuff Mobs — Extreme Difficulty (SQL Mod)' \
-                'Significantly increases all creature stats (HP×4, DMG×2, ARM×2). The hardest mob difficulty option. Mutually exclusive with all other mob tweak SQL mods.' \
+                'Significantly increases all creature stats (HPx4, DMGx2, ARMx2). The hardest mob difficulty option. Mutually exclusive with all other mob tweak SQL mods.' \
                 '' \
                 'Commands: (none — database multipliers applied to creature_template)'
             ;;
         nerf-mobs)
             printf '%s\n' \
                 'Nerf Mobs (SQL Mod)' \
-                'Reduces all creature stats (HP×0.5, DMG×0.75, ARM×0.75) for an easier experience. Mutually exclusive with Buff Mobs, XBuff Mobs, and Baby Mobs.' \
+                'Reduces all creature stats (HPx0.5, DMGx0.75, ARMx0.75) for an easier experience. Mutually exclusive with Buff Mobs, XBuff Mobs, and Baby Mobs.' \
                 '' \
                 'Commands: (none — database multipliers applied to creature_template)'
             ;;
         baby-mobs)
             printf '%s\n' \
                 'Baby Mobs — Trivial Difficulty (SQL Mod)' \
-                'Drastically reduces all creature stats (HP×0.25, DMG×0.25, ARM×0.25). Best for testing or casual play. Mutually exclusive with all other mob tweak SQL mods.' \
+                'Drastically reduces all creature stats (HPx0.25, DMGx0.25, ARMx0.25). Best for testing or casual play. Mutually exclusive with all other mob tweak SQL mods.' \
                 '' \
                 'Commands: (none — database multipliers applied to creature_template)'
             ;;
@@ -869,7 +933,8 @@ _rebuild_npc_spawn_header() {
     fi
 
     # Build the new header block
-    local tmpblock; tmpblock=$(mktemp)
+    local tmpdir; tmpdir=$(dirname "$outfile")
+    local tmpblock; tmpblock=$(mktemp "$tmpdir/.tmp.XXXXXX")
     {
         printf '%s\n' "$header_marker"
         printf '%s\n' "Consolidated NPC spawn commands for all installed mods that require NPCs."
@@ -890,7 +955,8 @@ _rebuild_npc_spawn_header() {
     } > "$tmpblock"
 
     # Place at the very top of the file (replace if header exists, otherwise prepend)
-    local tmpout; tmpout=$(mktemp)
+    local tmpdir; tmpdir=$(dirname "$outfile")
+    local tmpout; tmpout=$(mktemp "$tmpdir/.tmp.XXXXXX")
     if grep -Fxq "$header_marker" "$outfile" 2>/dev/null; then
         awk -v marker="$header_marker" -v newfile="$tmpblock" '
         $0 == marker {
@@ -920,7 +986,8 @@ upsert_mod_commands() {
     local marker="=== ${key} ==="
 
     # Each section ends with a trailing blank line for readability
-    local tmpblock; tmpblock=$(mktemp)
+    local tmpdir; tmpdir=$(dirname "$outfile")
+    local tmpblock; tmpblock=$(mktemp "$tmpdir/.tmp.XXXXXX")
     printf '%s\n%s\n\n' "$marker" "$content" > "$tmpblock"
 
     if [ ! -f "$outfile" ]; then
@@ -931,7 +998,7 @@ upsert_mod_commands() {
     fi
 
     if grep -Fxq "$marker" "$outfile" 2>/dev/null; then
-        local tmpout; tmpout=$(mktemp)
+        local tmpout; tmpout=$(mktemp "$tmpdir/.tmp.XXXXXX")
         awk -v marker="$marker" -v newfile="$tmpblock" '
         $0 == marker {
             while ((getline line < newfile) > 0) print line
@@ -957,7 +1024,8 @@ remove_mod_commands() {
     local marker="=== ${key} ==="
     grep -Fxq "$marker" "$outfile" 2>/dev/null || return 0
 
-    local tmpout; tmpout=$(mktemp)
+    local tmpdir; tmpdir=$(dirname "$outfile")
+    local tmpout; tmpout=$(mktemp "$tmpdir/.tmp.XXXXXX")
     awk -v marker="$marker" '
     $0 == marker { skip=1; next }
     skip && /^=== .+ ===$/ { skip=0 }
@@ -1019,6 +1087,7 @@ declare -a MODULE_REGISTRY=(
     "mod-1v1-arena|1v1 Arena|https://github.com/azerothcore/mod-1v1-arena.git|characters"
     "mod-aoe-loot|AoE Loot|https://github.com/azerothcore/mod-aoe-loot.git|world"
     "mod-ah-bot|Auction House Bot|https://github.com/azerothcore/mod-ah-bot.git|world"
+    "mod-ah-bot-plus|AH Bot Plus (drop-rate-aware, enhanced AH Bot)|https://github.com/NathanHandley/mod-ah-bot-plus.git|"
     "mod-autobalance|Auto Balance (dynamic difficulty)|https://github.com/azerothcore/mod-autobalance.git|world"
     "mod-ale|AzerothCore Lua Engine (ALE)|https://github.com/azerothcore/mod-ale.git|"
     "mod-player-bot-level-brackets|Bot Level Brackets (Playerbot distribution)|https://github.com/DustinHendrickson/mod-player-bot-level-brackets.git|characters"
@@ -1033,6 +1102,9 @@ declare -a MODULE_REGISTRY=(
     "mod-solocraft|Solocraft (solo dungeon/raid scaling)|https://github.com/azerothcore/mod-solocraft.git|world"
     "mod-talentbutton|Talent Button (dual-spec at 10 + anywhere talent reset)|https://github.com/brian8544/mod-talentbutton.git|"
     "mod-transmog|Transmogrification|https://github.com/azerothcore/mod-transmog.git|world,characters"
+    "mod-profession-progression|Profession Progression (unlock extra profession slots by leveling)|https://github.com/TopHatMan/mod-profession-progression.git|"
+    "mod-mount-scaling|Mount Scaling (level-based progressive mount speed)|https://github.com/claudevandort/mod-mount-scaling.git|world"
+    "mod-city-bots|City Bots (400-bot city cast — needs Playerbots)|https://github.com/pjerra/mod-city-bots.git|auth,characters,world"
 )
 
 # ─────────────────────────────────────────────────────────────
@@ -1045,27 +1117,34 @@ detect_install() {
     print_step "Detecting WoW installations"
 
     local -a found_dirs=()
+    local -a _seen=()
     local d
     # Servers historically lived at $HOME/wow-server*; the DML Launcher moves
     # them into $HOME/games/ (GAMES_DIR). Scan both locations so the manager
     # finds the server no matter which layout is in use. Dedup by resolved
     # path in case the same server shows up in both (mid-migration, or a
     # games/ symlink back to the old directory).
-    local -A _seen=()
-    local _rp
+    # Uses a plain array (not `local -A`) — associative arrays need Bash 4+,
+    # but macOS ships Bash 3.2 as /bin/bash, where `-A` is an invalid option.
+    local _rp _seen_entry _dup
     # Use a glob with nullglob behavior — handle "no matches" gracefully
     shopt -s nullglob
     for d in "$HOME"/wow-server* "$HOME"/games/wow-server*; do
         if [ -d "$d" ] && [ -f "$d/docker-compose.yml" ]; then
             _rp=$(realpath "$d" 2>/dev/null || echo "$d")
-            [ -n "${_seen[$_rp]:-}" ] && continue
-            _seen[$_rp]=1
+            _dup=false
+            for _seen_entry in "${_seen[@]}"; do
+                [ "$_seen_entry" = "$_rp" ] && { _dup=true; break; }
+            done
+            $_dup && continue
+            _seen+=("$_rp")
             found_dirs+=("$d")
         fi
     done
     shopt -u nullglob
 
     if [ "${#found_dirs[@]}" -eq 0 ]; then
+        _leave_alt_screen
         print_error "No WoW installation found!"
         print_info "Looked for any wow-server* directory (with docker-compose.yml) in \$HOME or \$HOME/games"
         echo ""
@@ -1116,12 +1195,19 @@ detect_install() {
     print_success "Type:   $SERVER_NAME"
 
     # Check docker is usable
+    if ! command -v docker >/dev/null 2>&1; then
+        _leave_alt_screen
+        print_error "Docker is not installed."
+        print_info "Install Docker first, then re-run this manager."
+        exit 1
+    fi
     if ! docker ps &>/dev/null 2>&1; then
         if sudo docker ps &>/dev/null 2>&1; then
-            docker() { sudo /usr/bin/docker "$@"; }
+            docker() { sudo docker "$@"; }
             export -f docker
             print_info "Using sudo for docker (no group membership active in this shell)"
         else
+            _leave_alt_screen
             print_error "Docker is not running."
             print_info "Try: sudo systemctl start docker"
             exit 1
@@ -1201,7 +1287,7 @@ detect_wow_client() {
     )
     local _wow_heuristic='[ -f "$p/Wow.exe" ] || [ -f "$p/wow.exe" ] || [ -f "$p/WowT.exe" ] || [ -d "$p/Interface" ]'
     local pd n p
-    # 1) Scan every parent × name combination
+    # 1) Scan every parent x name combination
     for pd in "${_parent_dirs[@]}"; do
         [ -d "$pd" ] || continue
         for n in "${_names[@]}"; do
@@ -1247,7 +1333,7 @@ detect_wow_client() {
         return 0
     elif [ -n "$_manual" ]; then
         print_warning "Directory not found: $_manual"
-        print_info "Check the path and try again via option 16 in the main menu."
+        print_info "Check the path and try again via Configurations → C (Set WoW Client Folder)."
     fi
     print_warning "WoW client path not set — addon and client data auto-install skipped."
     return 1
@@ -1304,10 +1390,6 @@ server_status() {
 
     local any_running=false
     local all=$(docker ps -a --format '{{.Names}}\t{{.Status}}' 2>/dev/null)
-
-    # Filter to just THIS install's containers — use the project name (dir name)
-    local project
-    project=$(basename "$SERVER_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')
 
     echo ""
     echo -e "${WHITE}Containers for this install:${RST}"
@@ -1404,7 +1486,7 @@ server_start() {
     fi
 
     print_info "Bringing up containers..."
-    local up_log="/tmp/wow-server-start.log"
+    local up_log; up_log=$(mktemp /tmp/wow-server-start.XXXXXX)
     local up_rc
     if [ "$has_phpmyadmin" = "true" ]; then
         docker compose up -d --scale phpmyadmin=0 > "$up_log" 2>&1
@@ -1417,7 +1499,7 @@ server_start() {
     if [ "$up_rc" -ne 0 ]; then
         print_error "Failed to start server (exit code: $up_rc)"
         echo ""
-        print_info "Last 20 lines of /tmp/wow-server-start.log:"
+        print_info "Last 20 lines of $up_log:"
         tail -20 "$up_log" 2>/dev/null | sed 's/^/    /'
         echo ""
         # Diagnose the most common failure modes
@@ -1430,7 +1512,7 @@ server_start() {
             print_info "Most common causes and fixes:"
             print_info ""
             print_info "  • ${CYAN}'Table X already exists' errors${RST}: a previous module install"
-            print_info "    corrupted update tracking. Use option 14 → Server Maintenance → Repair install state."
+            print_info "    corrupted update tracking. Use Main Menu → 4) Server Maintenance → Repair install state."
             print_info ""
             print_info "  • ${CYAN}'Permission denied' errors${RST}: UID/GID mismatch on env/dist."
             print_info "    Run: sudo chown -R 1000:1000 env/dist/etc env/dist/logs"
@@ -1481,7 +1563,7 @@ server_stop() {
         print_success "Server stopped"
     else
         print_warning "docker compose down had non-zero exit — checking state..."
-        if ! docker ps --format '{{.Names}}' | grep -qE "worldserver|authserver"; then
+        if ! docker ps -a --format '{{.Names}}' | grep -qE "worldserver|authserver"; then
             print_success "Containers are gone — stop was effective"
         else
             print_error "Some containers may still be running"
@@ -1584,6 +1666,8 @@ declare -a MODULE_UPDATE_FILES=(
     "mod-dungeon-master|acore_world|dm_setup.sql"
     "mod-dungeon-master|acore_characters|dm_characters_setup.sql"
     "mod-ah-bot|acore_world|auctionhousebot_professionItems.sql mod_auctionhousebot.sql"
+    "mod-ah-bot-plus|acore_world|"
+    "mod-mount-scaling|acore_world|mount_scaling_trainer.sql"
     "mod-npc-beastmaster|acore_world|beastmaster_tames.sql beastmaster_tames_inserts.sql"
     "mod-transmog|acore_characters|trasmorg.sql"
     "mod-1v1-arena|acore_characters|"
@@ -1593,6 +1677,9 @@ declare -a MODULE_UPDATE_FILES=(
     "mod-individual-progression|acore_world|"
     "mod-autobalance|acore_world|"
     "mod-ale|acore_world|"
+    "mod-city-bots|acore_auth|2026_07_16_03_stage_cast_one_account_per_bot.sql"
+    "mod-city-bots|acore_characters|2026_08_22_00_stage_cast_characters.sql 2026_08_22_01_stage_cast_outfits.sql"
+    "mod-city-bots|acore_world|2026_07_13_01_city_bot_poi.sql 2026_07_13_02_city_bot_ambiance.sql 2026_07_15_05_playercreateinfo_human_undead_hunter.sql"
 )
 
 # ALE Lua Script registry.
@@ -1625,13 +1712,13 @@ declare -a ALE_SCRIPT_REGISTRY=(
 #   conf_xp           — edits worldserver.conf XP rate settings (no DB change)
 declare -a SQL_MOD_REGISTRY=(
     "all-stackables|All Stackables to 200|https://github.com/AsgavinYT/azerothcore-all-stackables-200.git|clone_sql"
-    "baby-mobs|Baby Mobs (HP×0.25 / DMG×0.25 / ARM×0.25)||tweak_world"
-    "buff-mobs|Buff Mobs (HP×2 / DMG×1.5 / ARM×1.5)||tweak_world"
+    "baby-mobs|Baby Mobs (HPx0.25 / DMGx0.25 / ARMx0.25)||tweak_world"
+    "buff-mobs|Buff Mobs (HPx2 / DMGx1.5 / ARMx1.5)||tweak_world"
     "mod-custom-login|Custom Login (starter gear + rep on first login)|https://github.com/azerothcore/mod-custom-login.git|conf_module"
-    "xbuff-mobs|Extreme Buff Mobs (HP×4 / DMG×2 / ARM×2)||tweak_world"
+    "xbuff-mobs|Extreme Buff Mobs (HPx4 / DMGx2 / ARMx2)||tweak_world"
     "hearthstone-cd|Hearthstone Cooldown Tweaks|https://github.com/AsgavinYT/hearthstone-cooldowns.git|clone_sql_pick"
     "lvl1-mounts|Level One Mounts (ride at level 1)|https://github.com/tomcoffingiii/mod-level-one-mounts.git|clone_sql"
-    "nerf-mobs|Nerf Mobs (HP×0.5 / DMG×0.75 / ARM×0.75)||tweak_world"
+    "nerf-mobs|Nerf Mobs (HPx0.5 / DMGx0.75 / ARMx0.75)||tweak_world"
     "npc-teleporter|NPC Teleporter (capital + starting zones)|https://github.com/Zoidwaffle/sql-npc-teleporter.git|clone_dist"
     "portals-capitals|Portals in All Capitals|https://github.com/azerothcore/portals-in-all-capitals.git|clone_sql"
     "rare-drops|Rare Drops (450 Classic rares loot)|https://github.com/StraysFromPath/mod-rare-drops.git|clone_sql_norevert"
@@ -1643,17 +1730,29 @@ declare -a SQL_MOD_REGISTRY=(
 # Returns space-separated filenames, or empty if dir doesn't exist.
 discover_module_sql_files() {
     local key="$1" db_short="$2"  # db_short is "world", "characters", etc.
+    # Module SQL dirs vary: db-world (hyphen), db_world (underscore), or sql/world.
     local sql_dir="$SERVER_DIR/modules/$key/data/sql/db-${db_short}"
+    [ ! -d "$sql_dir" ] && sql_dir="$SERVER_DIR/modules/$key/data/sql/db_${db_short}"
     [ ! -d "$sql_dir" ] && sql_dir="$SERVER_DIR/modules/$key/sql/${db_short}"
     [ ! -d "$sql_dir" ] && return 0
     # Find .sql files at top level only (subdirs are usually versioned variants)
     (cd "$sql_dir" && ls *.sql 2>/dev/null | tr '\n' ' ')
 }
 
+# Return 0 if $1 looks like a legitimate SQL update filename (letters, digits,
+# dots, underscores, hyphens, and spaces — the exact shape of the filenames AC
+# records in `updates.name`). Rejects single quotes, semicolons, backslashes,
+# and other SQL metacharacters so user-typed filenames can't inject SQL.
+_sql_filename_ok() {
+    local re='^[-A-Za-z0-9._ ]+$'
+    [[ "$1" =~ $re ]]
+}
+
 # Run a DELETE on the updates table for a given database and SQL file name.
 # Returns the number of rows affected (0 if nothing matched, useful diagnostic).
 clear_update_tracking_row() {
     local db_full="$1" sql_filename="$2"
+    _sql_filename_ok "$sql_filename" || { print_error "Invalid SQL filename: $sql_filename"; return 1; }
     # Count rows first so we can report success accurately
     local rows
     rows=$(docker exec "$DB_CONTAINER" mysql -uroot -p"$DB_ROOT_PASSWORD" -N \
@@ -1729,6 +1828,7 @@ compute_sql_hash() {
 # the file — which causes ac-db-import to fail with "Table X already exists".
 mark_sql_applied() {
     local db_full="$1" sql_filename="$2"
+    _sql_filename_ok "$sql_filename" || { print_error "Invalid SQL filename: $sql_filename"; return 1; }
     local sql_file
     sql_file=$(find "$SERVER_DIR/modules" -name "$sql_filename" 2>/dev/null | head -1)
     if [ -z "$sql_file" ]; then
@@ -1977,7 +2077,7 @@ repair_install_state() {
     esac
 
     echo ""
-    print_info "Done. Restart the server (menu option 9) to apply changes."
+    print_info "Done. Restart the server (Server Controls → 4) to apply changes."
 }
 
 # ─────────────────────────────────────────────────────────────
@@ -2023,10 +2123,25 @@ module_install() {
         print_success "Cloned $name"
     fi
 
+    # AzerothCore's module discovery requires an include.sh marker file at the module
+    # root. Without it, CMake's CollectSourceFiles() silently skips the module.
+    # Some third-party modules (e.g. mod-profession-progression) intentionally omit
+    # this file — create it automatically so the player never has to think about it.
+    local _inc="$SERVER_DIR/modules/$key/include.sh"
+    if [ ! -f "$_inc" ]; then
+        touch "$_inc" 2>/dev/null && \
+            print_info "Created missing include.sh marker (required for CMake module discovery)."
+    fi
+
     # SQL is applied automatically on next worldserver start. No manual import.
     if [ -n "$sql_dirs" ]; then
         print_info "Module SQL will be auto-applied on next server start"
         print_info "(AzerothCore's update system handles this — no manual import needed.)"
+    fi
+    if [ "$key" = "mod-city-bots" ]; then
+        print_warning "Exception: data/sql/playerbots (the 400-bot roster) is NEVER auto-applied —"
+        print_info    "mod-playerbots updates acore_playerbots with its own loader. The post-install"
+        print_info    "step / Configure imports it for you after the first server start."
     fi
     return 0
 }
@@ -2089,9 +2204,10 @@ rebuild_worldserver() {
 
             print_info "Building... (output below — full log: /tmp/wow-modules-build.log)"
             echo ""
-            if docker compose up -d --build 2>&1 | \
-                tee /tmp/wow-modules-build.log | \
-                grep -E "Step|Building|Compiling|Linking|Successfully|ERROR|error:|Created"; then
+            docker compose up -d --build > /tmp/wow-modules-build.log 2>&1
+            local _build_rc=$?
+            grep -E "Step|Building|Compiling|Linking|Successfully|ERROR|error:|Created" /tmp/wow-modules-build.log
+            if [ "$_build_rc" -eq 0 ]; then
                 print_success "Rebuild complete!"
             else
                 print_warning "Build had non-zero exit — check /tmp/wow-modules-build.log"
@@ -2142,9 +2258,18 @@ list_characters() {
 configure_ahbot() {
     print_step "Configuring Auction House Bot"
 
-    if ! module_is_installed "mod-ah-bot"; then
-        print_error "mod-ah-bot is not installed yet!"
-        print_info "Add it first via main menu option 1 (Manage AzerothCore Modules)."
+    # Determine which AH bot module is active — Plus takes precedence if both
+    # somehow exist, but normally only one should be installed at a time.
+    local _ahbot_key=""
+    if module_is_installed "mod-ah-bot-plus"; then
+        _ahbot_key="mod-ah-bot-plus"
+    elif module_is_installed "mod-ah-bot"; then
+        _ahbot_key="mod-ah-bot"
+    fi
+
+    if [ -z "$_ahbot_key" ]; then
+        print_error "Neither mod-ah-bot nor mod-ah-bot-plus is installed!"
+        print_info "Add one via Server Modifications → 1 (Manage AzerothCore Modules)."
         return 1
     fi
 
@@ -2204,9 +2329,11 @@ configure_ahbot() {
     local bot_name=$(echo "$bot_info" | cut -f2)
     print_success "Selected: $bot_name (GUID $bot_guid, account $bot_account)"
 
-    local conf_dist="$SERVER_DIR/modules/mod-ah-bot/conf/mod_ahbot.conf.dist"
+    local conf_dist="$SERVER_DIR/modules/${_ahbot_key}/conf/mod_ahbot.conf.dist"
     if [ ! -f "$conf_dist" ]; then
         print_error "Couldn't find $conf_dist"
+        print_info "The worldserver must be rebuilt once after cloning the module"
+        print_info "before the conf.dist file is generated."
         return 1
     fi
 
@@ -2214,14 +2341,23 @@ configure_ahbot() {
     local conf_active="$SERVER_DIR/env/dist/etc/modules/mod_ahbot.conf"
     cp "$conf_dist" "$conf_active"
 
-    sed -i \
-        -e "s|^AuctionHouseBot.Account *=.*|AuctionHouseBot.Account = ${bot_account}|" \
-        -e "s|^AuctionHouseBot.GUID *=.*|AuctionHouseBot.GUID = ${bot_guid}|" \
-        -e "s|^AuctionHouseBot.GUIDs *=.*|AuctionHouseBot.GUIDs = \"${bot_guid}\"|" \
-        -e "s|^AuctionHouseBot.EnableSeller *=.*|AuctionHouseBot.EnableSeller = 1|" \
-        -e "s|^AuctionHouseBot.EnableBuyer *=.*|AuctionHouseBot.EnableBuyer = 1|" \
-        -e "s|^AHBot.enabled *=.*|AHBot.enabled = 1|" \
-        "$conf_active"
+    if [ "$_ahbot_key" = "mod-ah-bot-plus" ]; then
+        # AH Bot Plus: uses GUIDs (plural, unquoted integer) — no Account/GUID keys
+        sed -i \
+            -e "s|^AuctionHouseBot.GUIDs *=.*|AuctionHouseBot.GUIDs = ${bot_guid}|" \
+            -e "s|^AuctionHouseBot.EnableSeller *=.*|AuctionHouseBot.EnableSeller = true|" \
+            "$conf_active"
+    else
+        # Original mod-ah-bot: uses Account + GUID (singular) keys
+        sed -i \
+            -e "s|^AuctionHouseBot.Account *=.*|AuctionHouseBot.Account = ${bot_account}|" \
+            -e "s|^AuctionHouseBot.GUID *=.*|AuctionHouseBot.GUID = ${bot_guid}|" \
+            -e "s|^AuctionHouseBot.GUIDs *=.*|AuctionHouseBot.GUIDs = ${bot_guid}|" \
+            -e "s|^AuctionHouseBot.EnableSeller *=.*|AuctionHouseBot.EnableSeller = 1|" \
+            -e "s|^AuctionHouseBot.EnableBuyer *=.*|AuctionHouseBot.EnableBuyer = 1|" \
+            -e "s|^AHBot.enabled *=.*|AHBot.enabled = 1|" \
+            "$conf_active"
+    fi
 
     print_success "Wrote $conf_active"
 
@@ -2235,8 +2371,14 @@ configure_ahbot() {
     fi
 
     echo ""
-    print_info "AH Bot will start populating auctions on next worldserver start."
-    print_info "It adds ~75 items per cycle — full population takes hours."
+    if [ "$_ahbot_key" = "mod-ah-bot-plus" ]; then
+        print_info "AH Bot Plus will start populating auctions on next worldserver start."
+        print_info "Default: 150 items per cycle — full population takes several hours."
+        print_info "Enable the buyer bot and fine-tune pricing in mod_ahbot.conf."
+    else
+        print_info "AH Bot will start populating auctions on next worldserver start."
+        print_info "It adds ~75 items per cycle — full population takes hours."
+    fi
 }
 
 # ─────────────────────────────────────────────────────────────
@@ -2255,7 +2397,7 @@ configure_ale() {
 
     if ! module_is_installed "mod-ale"; then
         print_error "mod-ale is not installed yet!"
-        print_info "Add it first via main menu option 1 (Manage AzerothCore Modules)."
+        print_info "Add it first via Server Modifications → 1 (Manage AzerothCore Modules)."
         return 1
     fi
 
@@ -2523,6 +2665,88 @@ configure_module_talentbutton() {
 }
 
 # ─────────────────────────────────────────────────────────────
+# configure_module_mount_scaling
+#   Copies mount_scaling.conf.dist → mount_scaling.conf and opens
+#   it for editing. Also reminds the user about the client cache
+#   deletion step the module's SQL requires.
+# ─────────────────────────────────────────────────────────────
+configure_module_mount_scaling() {
+    print_step "Configuring Mount Scaling"
+    local module_dir="$SERVER_DIR/modules/mod-mount-scaling"
+    if [ ! -d "$module_dir" ]; then
+        print_error "Mount Scaling module not installed (expected at $module_dir)."
+        return 1
+    fi
+    local conf_dist="$module_dir/conf/mount_scaling.conf.dist"
+    local conf_dest="$SERVER_DIR/env/dist/etc/modules/mount_scaling.conf"
+    mkdir -p "$SERVER_DIR/env/dist/etc/modules"
+    if [ ! -f "$conf_dest" ]; then
+        if [ -f "$conf_dist" ]; then
+            cp "$conf_dist" "$conf_dest"
+            print_success "Created $conf_dest"
+        else
+            print_warning "conf.dist not found at $conf_dist"
+            print_info "The worldserver must be rebuilt once before conf files are generated."
+            print_info "After rebuilding, re-run this configure option."
+            return 0
+        fi
+    fi
+    echo ""
+    print_info "Speed caps: Apprentice 100%@L40, Journeyman 150%@L60, Expert 200%@L70, Artisan 280%@L80."
+    print_info "Every SpeedPerLevel / MinSpeed / MaxSpeed value is editable in the conf."
+    echo ""
+    print_warning "After the module SQL applies (auto, on next server start), players must delete their"
+    print_warning "WoW client cache: Cache/WDB/<locale>/itemcache.wdb (e.g. enUS) — otherwise the lowered"
+    print_warning "mount level requirement won't show client-side."
+    echo ""
+    _open_text_file "$conf_dest"
+    echo ""
+    print_info "Restart the worldserver for conf changes to take effect."
+}
+
+# ─────────────────────────────────────────────────────────────
+# configure_module_profession_progression
+#   Copies mod-profession-progression.conf.dist →
+#   mod-profession-progression.conf and opens it for editing.
+#   Key knob for a Classic-gated server: ExpansionStage (0/1/2).
+# ─────────────────────────────────────────────────────────────
+configure_module_profession_progression() {
+    print_step "Configuring Profession Progression"
+    local module_dir="$SERVER_DIR/modules/mod-profession-progression"
+    if [ ! -d "$module_dir" ]; then
+        print_error "Profession Progression module not installed (expected at $module_dir)."
+        return 1
+    fi
+    local conf_dist="$module_dir/conf/mod-profession-progression.conf.dist"
+    local conf_dest="$SERVER_DIR/env/dist/etc/modules/mod-profession-progression.conf"
+    mkdir -p "$SERVER_DIR/env/dist/etc/modules"
+    if [ ! -f "$conf_dest" ]; then
+        if [ -f "$conf_dist" ]; then
+            cp "$conf_dist" "$conf_dest"
+            print_success "Created $conf_dest"
+        else
+            print_warning "conf.dist not found at $conf_dist"
+            print_info "The worldserver must be rebuilt once before conf files are generated."
+            print_info "After rebuilding, re-run this configure option."
+            return 0
+        fi
+    fi
+    echo ""
+    print_info "Key settings:"
+    print_info "  ProfessionProgression.ExpansionStage  0=Vanilla (cap 300), 1=TBC (375), 2=Wrath (425)"
+    print_info "  ProfessionProgression.BaseSlots       primary slots before any unlock (default 2)"
+    print_info "  ProfessionProgression.UnlockThirdAt   skill both top pros need for a 3rd slot (75)"
+    print_info "  ProfessionProgression.UnlockFourthAt  skill both top pros need for a 4th slot (150)"
+    print_info "  ProfessionProgression.AutoExpansionProfessions  auto-add JC at TBC, Inscription at Wrath"
+    echo ""
+    print_info "For a Classic-gated server, leave ExpansionStage = 0."
+    echo ""
+    _open_text_file "$conf_dest"
+    echo ""
+    print_info "Restart the worldserver for conf changes to take effect."
+}
+
+# ─────────────────────────────────────────────────────────────
 # configure_module_learn_spells
 #   Copies mod_learnspells.conf.dist → mod_learnspells.conf.
 #   Falls back to writing minimal defaults inline when the
@@ -2554,6 +2778,206 @@ configure_module_learn_spells() {
     fi
     echo ""
     print_info "Restart the worldserver for the new conf to take effect."
+}
+
+# ─────────────────────────────────────────────────────────────
+# CITY BOTS (mod-city-bots) — roster import + conf
+#   AzerothCore's updater auto-applies the module's db-auth / db-characters /
+#   db-world SQL, but NEVER data/sql/playerbots: mod-playerbots updates
+#   acore_playerbots with its own DatabaseLoader, which does not scan other
+#   modules. The 400-bot roster therefore has to be imported once, by hand,
+#   after acore_playerbots exists (= after the first worldserver start with
+#   Playerbots). This is the ONE manual import that does not break AC's
+#   update tracking: the core never sees that file, so nothing re-applies.
+# ─────────────────────────────────────────────────────────────
+CITY_BOTS_ROSTER_REL="data/sql/playerbots/updates/2026_07_15_00_citizen_roster.sql"
+CITY_BOTS_ROSTER_IMPORTED=0     # set by city_bots_import_roster on a verified import
+CITY_BOTS_WORLD_RESTARTED=0     # set when the import stopped+started ac-worldserver itself
+
+# Resolve a compose service's RUNNING container for THIS install (not the
+# first name-match on the host — several AzerothCore stacks can coexist).
+_city_bots_service_container() {
+    local svc="$1" id=""
+    id=$(cd "$SERVER_DIR" 2>/dev/null && docker compose ps -q "$svc" 2>/dev/null | head -1)
+    [ -n "$id" ] && docker ps --format '{{.ID}}' 2>/dev/null | grep -q "^${id:0:12}" && echo "$id"
+}
+
+city_bots_db_query() {
+    docker exec "$DB_CONTAINER" mysql -uroot -p"$DB_ROOT_PASSWORD" -N -e "$1" 2>/dev/null | tail -1
+}
+city_bots_roster_count() {
+    city_bots_db_query "SELECT COUNT(*) FROM acore_playerbots.citizen_roster;"
+}
+city_bots_account_type_count() {
+    city_bots_db_query "SELECT COUNT(*) FROM acore_playerbots.playerbots_account_type WHERE account_id BETWEEN 12001 AND 12400 AND account_type = 3;"
+}
+
+city_bots_import_roster() {
+    CITY_BOTS_ROSTER_IMPORTED=0
+    CITY_BOTS_WORLD_RESTARTED=0
+    local roster="$SERVER_DIR/modules/mod-city-bots/$CITY_BOTS_ROSTER_REL"
+    if [ ! -f "$roster" ]; then
+        print_error "Roster SQL not found: $roster"
+        return 1
+    fi
+    if [ ! -d "$SERVER_DIR/modules/mod-playerbots" ]; then
+        print_error "mod-playerbots is not under modules/ — City Bots is a Playerbots extension; acore_playerbots would never be created."
+        return 1
+    fi
+
+    # Database container: prefer this install's compose project, fall back to
+    # the host-wide name match the rest of this script uses.
+    local db_id; db_id=$(_city_bots_service_container ac-database)
+    if [ -n "$db_id" ]; then
+        DB_CONTAINER="$db_id"
+    else
+        refresh_container_names
+    fi
+    if [ -z "$db_id" ] && ! container_running "$DB_CONTAINER"; then
+        print_info "Database container is not running — starting it..."
+        (cd "$SERVER_DIR" && docker compose up -d ac-database 2>/dev/null) || true
+        local w
+        for w in $(seq 1 12); do
+            db_id=$(_city_bots_service_container ac-database)
+            [ -n "$db_id" ] && { DB_CONTAINER="$db_id"; break; }
+            sleep 5
+        done
+        if [ -z "$db_id" ]; then
+            print_error "Database container did not start."
+            return 1
+        fi
+    fi
+    # "container running" is not "mysql ready"
+    local m
+    for m in $(seq 1 24); do
+        docker exec "$DB_CONTAINER" mysqladmin ping -uroot -p"$DB_ROOT_PASSWORD" --silent >/dev/null 2>&1 && break
+        [ "$m" -eq 1 ] && print_info "Waiting for MySQL to accept connections..."
+        sleep 5
+    done
+
+    # acore_playerbots is created by worldserver on its first start with
+    # mod-playerbots. Only a running worldserver can make it appear, so only
+    # wait while one is running; otherwise probe once and say what to do.
+    local world_id; world_id=$(_city_bots_service_container ac-worldserver)
+    local i have_db="" wait_n=1
+    [ -n "$world_id" ] && wait_n="${CITY_BOTS_DB_WAIT:-60}"   # × 5 s
+    for i in $(seq 1 "$wait_n"); do
+        have_db=$(city_bots_db_query "SHOW DATABASES LIKE 'acore_playerbots';")
+        [ -n "$have_db" ] && break
+        [ "$i" -eq 1 ] && [ "$wait_n" -gt 1 ] && print_info "Waiting for database acore_playerbots (created by the starting worldserver, up to $(( wait_n * 5 / 60 )) min)..."
+        [ "$wait_n" -gt 1 ] && sleep 5
+    done
+    if [ -z "$have_db" ]; then
+        print_error "acore_playerbots does not exist yet."
+        print_info "Start the server once (mod-playerbots creates the database), then run"
+        print_info "Modules → c<num> (Configure) on City Bots to import the roster."
+        return 1
+    fi
+
+    # Any existing rows = this is a (destructive) re-import: the roster file
+    # drops/recreates citizen_roster and rewrites account_type rows 12001-12400.
+    local before; before=$(city_bots_roster_count)
+    if [ "${before:-0}" -gt 0 ] 2>/dev/null; then
+        print_warning "citizen_roster already holds $before rows."
+        print_info "Re-importing resets the roster (and playerbots_account_type 12001-12400) to the shipped cast;"
+        print_info "hand-edited roster rows are lost."
+        if ! ask_yes_no "Re-import the shipped roster anyway?"; then
+            return 0
+        fi
+    fi
+
+    # Do not rewrite the roster under a running worldserver: stop it for the
+    # import (the server needs a restart to pick the roster up anyway).
+    local stopped_world=0
+    world_id=$(_city_bots_service_container ac-worldserver)
+    if [ -n "$world_id" ]; then
+        print_info "worldserver is running. The roster is only read at startup, so a restart is needed either way."
+        if ask_yes_no "Stop the worldserver for the import and start it again afterwards? (recommended)"; then
+            (cd "$SERVER_DIR" && docker compose stop -t 60 ac-worldserver) || print_warning "Could not stop ac-worldserver — importing anyway."
+            stopped_world=1
+        else
+            print_warning "Importing while the worldserver runs; city bots pick it up after your next restart."
+        fi
+    fi
+
+    print_info "Importing roster into acore_playerbots..."
+    local out rc
+    out=$(sqlmod_run_sql_file acore_playerbots "$roster"); rc=$?
+    local after_roster after_types
+    after_roster=$(city_bots_roster_count)
+    after_types=$(city_bots_account_type_count)
+
+    local ok=0
+    if [ "$rc" -eq 0 ] && [ "${after_roster:-0}" -eq 400 ] 2>/dev/null && [ "${after_types:-0}" -eq 400 ] 2>/dev/null; then
+        ok=1
+    fi
+
+    if [ "$stopped_world" -eq 1 ]; then
+        print_info "Starting the worldserver again..."
+        if (cd "$SERVER_DIR" && docker compose start ac-worldserver); then
+            CITY_BOTS_WORLD_RESTARTED=1
+        else
+            print_warning "Could not start ac-worldserver — use Server Controls → Start."
+        fi
+    fi
+
+    if [ "$ok" -eq 1 ]; then
+        print_success "City Bots roster imported and verified (400 roster rows, 400 citybot account types)."
+        CITY_BOTS_ROSTER_IMPORTED=1
+        return 0
+    fi
+    print_error "Roster import failed (mysql rc=$rc; citizen_roster rows=${after_roster:-0}, account types=${after_types:-0}; both must be 400)."
+    [ -n "$out" ] && echo "$out" | grep -v "Using a password" | tail -8 | sed 's/^/  /'
+    print_info "Fix the error above and re-run Modules → c<num> (Configure) on City Bots."
+    return 1
+}
+
+# ─────────────────────────────────────────────────────────────
+# configure_module_city_bots
+#   1) imports the roster into acore_playerbots (see above)
+#   2) copies mod_city_bots.conf.dist → mod_city_bots.conf and offers to
+#      open it. Shipped defaults are the maintainer's live-server values.
+# ─────────────────────────────────────────────────────────────
+configure_module_city_bots() {
+    print_step "Configuring City Bots"
+
+    local module_dir="$SERVER_DIR/modules/mod-city-bots"
+    if [ ! -d "$module_dir" ]; then
+        print_error "City Bots module not installed (expected at $module_dir)."
+        return 1
+    fi
+    echo ""
+    print_info "Step 1/2 — roster import into acore_playerbots (the one file AzerothCore never auto-applies)."
+    city_bots_import_roster || true
+
+    echo ""
+    print_info "Step 2/2 — conf file."
+    local conf_dist="$module_dir/conf/mod_city_bots.conf.dist"
+    local conf_dest="$SERVER_DIR/env/dist/etc/modules/mod_city_bots.conf"
+    mkdir -p "$SERVER_DIR/env/dist/etc/modules"
+    if [ ! -f "$conf_dest" ]; then
+        if [ -f "$conf_dist" ]; then
+            cp "$conf_dist" "$conf_dest"
+            print_success "Created $conf_dest"
+        else
+            print_warning "conf.dist not found at $conf_dist"
+        fi
+    else
+        print_info "Using existing $conf_dest"
+    fi
+    print_info "Reserved ranges: accounts 12001-12400, character GUIDs 9000001-9000400."
+    print_info "worldserver.conf PlayerLimit must cover MaxRandomBots + 400 city bots."
+    if [ -f "$conf_dest" ] && ask_yes_no "Open mod_city_bots.conf in the editor?"; then
+        _open_text_file "$conf_dest"
+    fi
+    echo ""
+    if [ "$CITY_BOTS_WORLD_RESTARTED" = 1 ]; then
+        print_info "worldserver was restarted around the import; city bots log in after random-bot autologin."
+    else
+        print_info "Restart the worldserver so it loads the roster and conf (Server Controls → Restart)."
+    fi
+    print_info "Expected log line: 'mod-city-bots: stage cast loaded: 400/400 roster entries'."
+    print_info "Removing the module later: data/sql/uninstall/ in the module has the manual cleanup SQL."
 }
 
 # ─────────────────────────────────────────────────────────────
@@ -2866,7 +3290,7 @@ copy_server_dbc() {
 }
 
 # Interactive: set or change the WoW client folder.
-# Called from the main menu (option 16) and optionally from first-run.
+# Called from Configurations → C and optionally from first-run.
 configure_wow_client() {
     echo ""
     print_step "WoW Client Folder"
@@ -3115,7 +3539,7 @@ configure_ale_paragon() {
 _sed_patch_config() {
     local file="$1" expr="$2" desc="${3:-config value}"
     local _spc_tmp
-    _spc_tmp=$(mktemp "${TMPDIR:-/tmp}/ale_cfg_XXXXXX") || {
+    _spc_tmp=$(mktemp "${TMPDIR:-/tmp}/ale_cfg_dad") || {
         print_warning "  mktemp failed; cannot patch ${desc}."
         return 1
     }
@@ -3291,8 +3715,7 @@ configure_ale_bmah() {
     local _bmah_sql="$clone_dir/guides/wow-wotlk/ALE-Kegs/BlackMarketAuctionHouse/sql/BMAH_Up.sql"
     if [ -f "$_bmah_sql" ] && container_running "$DB_CONTAINER"; then
         print_info "Re-applying BMAH_Up.sql (fixes NPC model)..."
-        docker exec "$DB_CONTAINER" mysql -uroot -p"$DB_ROOT_PASSWORD" acore_world \
-            < "$_bmah_sql" 2>/dev/null && \
+        ale_run_sql_file "acore_world" "$_bmah_sql" && \
             print_success "BMAH SQL applied — NPC model set." || \
             print_warning "BMAH SQL apply failed — check DB container logs."
     fi
@@ -3353,7 +3776,7 @@ _aw_enable() {
         return 1
     fi
     local _aw_tmp
-    _aw_tmp=$(mktemp "${TMPDIR:-/tmp}/aw_enable_XXXXXX") || {
+    _aw_tmp=$(mktemp "${TMPDIR:-/tmp}/aw_enable_dad") || {
         print_warning "  mktemp failed; cannot patch ${flag}."
         return 1
     }
@@ -3578,13 +4001,17 @@ configure_ale_activechat() {
     [ -f "$_ac_dest/data/chatter.lua" ] && mv "$_ac_dest/data/chatter.lua" "$_ac_dest/data/chatter_data.lua" && _fixed=true
     [ -f "$_ac_dest/data/context.lua" ] && mv "$_ac_dest/data/context.lua" "$_ac_dest/data/context_data.lua" && _fixed=true
     if $_fixed; then
-        find "$_ac_dest" -name "*.lua" -exec \
-            sed -i '' \
+        # Portable rewrite: `sed -i ''` is BSD/macOS-only; GNU sed (Linux)
+        # treats '' as a filename and skips the real file. Use temp-file rewrite.
+        local _ac_file
+        while IFS= read -r _ac_file; do
+            sed \
                 -e 's/require("data\.chatter")/require("data.chatter_data")/g' \
                 -e "s/require('data\.chatter')/require('data.chatter_data')/g" \
                 -e 's/require("data\.context")/require("data.context_data")/g' \
                 -e "s/require('data\.context')/require('data.context_data')/g" \
-            {} \;
+                "$_ac_file" > "$_ac_file.tmp" && mv "$_ac_file.tmp" "$_ac_file"
+        done < <(find "$_ac_dest" -name "*.lua")
         print_success "Duplicate filename collision fixed (data/chatter→chatter_data, data/context→context_data)."
     else
         print_info "No duplicate files found — already fixed or not present."
@@ -3626,14 +4053,17 @@ ale_deploy_lua_files() {
                 # Rename conflicting data/ files
                 [ -f "$_ac_dest/data/chatter.lua"  ] && mv "$_ac_dest/data/chatter.lua"  "$_ac_dest/data/chatter_data.lua"
                 [ -f "$_ac_dest/data/context.lua"  ] && mv "$_ac_dest/data/context.lua"  "$_ac_dest/data/context_data.lua"
-                # Patch all require("data.chatter") / require("data.context") references
-                find "$_ac_dest" -name "*.lua" -exec \
-                    sed -i '' \
+                # Patch all require("data.chatter") / require("data.context") references.
+                # Portable temp-file rewrite (GNU sed has no BSD `sed -i ''` syntax).
+                local _ac_file
+                while IFS= read -r _ac_file; do
+                    sed \
                         -e 's/require("data\.chatter")/require("data.chatter_data")/g' \
                         -e "s/require('data\.chatter')/require('data.chatter_data')/g" \
                         -e 's/require("data\.context")/require("data.context_data")/g' \
                         -e "s/require('data\.context')/require('data.context_data')/g" \
-                    {} \;
+                        "$_ac_file" > "$_ac_file.tmp" && mv "$_ac_file.tmp" "$_ac_file"
+                done < <(find "$_ac_dest" -name "*.lua")
                 print_success "Deployed → lua_scripts/AzerothChatter/ (duplicate filenames resolved)"
             else
                 print_warning "Expected directory not found: $src"
@@ -3644,7 +4074,7 @@ ale_deploy_lua_files() {
             if [ -d "$clone_dir/lua_scripts" ]; then
                 cp -r "$clone_dir/lua_scripts/." "$lua_dir/" && \
                     print_success "Deployed → lua_scripts/ (battlepass/ + lib/CSMH)" || \
-                    { print_warning "Copy failed — check $clone_dir/lua_scripts"; break; }
+                    { print_warning "Copy failed — check $clone_dir/lua_scripts"; return 1; }
                 # ALE auto-loads all .ext files BEFORE any .lua scripts run.
                 # So by the time 05_BP_Communication.lua executes, RegisterClientRequests
                 # and Player:SendServerResponse are already defined by CSMH_SMH.ext.
@@ -4405,7 +4835,7 @@ _sqlmod_install_tweak() {
         spd_mult="${TWEAK_SPD_MULT:-$spd_mult}"
     fi
 
-    print_info "Applying $name (HP×${h_mult} / DMG×${d_mult} / ARM×${a_mult} / SPD×${spd_mult})..."
+    print_info "Applying $name (HPx${h_mult} / DMGx${d_mult} / ARMx${a_mult} / SPDx${spd_mult})..."
     local sql
     sql="UPDATE creature_template SET HealthModifier = HealthModifier * ${h_mult};"
     sql+=" UPDATE creature_template SET DamageModifier = DamageModifier * ${d_mult};"
@@ -4588,7 +5018,7 @@ _sqlmod_remove_tweak() {    local key="$1" name="$2"
     inv_a=$(awk   "BEGIN{printf \"%.6f\", 1/$a_mult}")
     inv_spd=$(awk "BEGIN{printf \"%.6f\", 1/$spd_mult}")
 
-    print_info "Reversing $name (HP×${inv_h} / DMG×${inv_d} / ARM×${inv_a})..."
+    print_info "Reversing $name (HPx${inv_h} / DMGx${inv_d} / ARMx${inv_a})..."
     local sql
     sql="UPDATE creature_template SET HealthModifier = HealthModifier * ${inv_h};"
     sql+=" UPDATE creature_template SET DamageModifier = DamageModifier * ${inv_d};"
@@ -4763,9 +5193,15 @@ configure_sqlmod_npc_teleporter() {
     printf "  Install Capital Teleporter NPC?      (true/false) [current: %s]: " "$cur_capital"
     local new_capital; read -r new_capital
     [ -z "$new_capital" ] && new_capital="$cur_capital"
+    [[ "$new_capital" == "true" || "$new_capital" == "false" ]] || {
+        print_error "Must be true or false."; press_enter; return
+    }
     printf "  Install Starting Zone Teleporter NPC? (true/false) [current: %s]: " "$cur_startzone"
     local new_startzone; read -r new_startzone
     [ -z "$new_startzone" ] && new_startzone="$cur_startzone"
+    [[ "$new_startzone" == "true" || "$new_startzone" == "false" ]] || {
+        print_error "Must be true or false."; press_enter; return
+    }
 
     printf 'NPC_TELEPORTER_ONY_LEVEL=%s\nNPC_TELEPORTER_CAPITAL=%s\nNPC_TELEPORTER_STARTZONE=%s\n' \
         "$new_ony" "$new_capital" "$new_startzone" > "$cfg_file"
@@ -4943,6 +5379,25 @@ configure_sqlmod_xprates() {
 _get_about_text() {
     local key="$1"
     case "$key" in
+        mod-city-bots)
+            printf '%s\n' \
+                'A fixed cast of 400 playerbots that populate capitals and' \
+                'social hubs: ambience crowds, gate duel hubs, fishers, inn' \
+                'dancers, bank/AH crowds. Created by deadtrickz; maintained' \
+                'fork by pjerra. Requires mod-playerbots.' \
+                '' \
+                'Reserved: auth accounts 12001-12400 (citybot12001.., password' \
+                'citybot_stage) and character GUIDs 9000001-9000400. Set' \
+                'worldserver PlayerLimit >= MaxRandomBots + 400.' \
+                '' \
+                'Install: clone -> rebuild -> server starts once -> Configure' \
+                'imports the roster into acore_playerbots (the core updater' \
+                'never applies data/sql/playerbots) -> restart.' \
+                'Remove (r<num>) keeps the 400 accounts/characters and the roster;' \
+                'the module ships data/sql/uninstall/ for manual cleanup.' \
+                '' \
+                'Commands: (none — everything is driven by mod_city_bots.conf)'
+            ;;
         mod-ah-bot)
             printf '%s\n' \
                 'An Auction House bot that populates faction AH listings' \
@@ -4950,6 +5405,16 @@ _get_about_text() {
                 'a dedicated bot character via account and character IDs,' \
                 'then enable seller, buyer, or both modes. Item quotas per' \
                 'quality tier are adjustable in config or the database table.'
+            ;;
+        mod-ah-bot-plus)
+            printf '%s\n' \
+                'A complete, drop-rate-aware replacement for the original' \
+                'Auction House Bot. Uses in-game enemy/object drop rates to' \
+                'control item rarity on the AH — rare drops appear less often.' \
+                'Adds a full buyer bot, advanced listing rules, complete value' \
+                'overrides, vendor-price-aware pricing, and bid/buyout variation.' \
+                'All config is file-based (mod_ahbot.conf) — no SQL tweaks needed.' \
+                'INCOMPATIBLE with the original mod-ah-bot: remove it first.'
             ;;
         mod-solocraft)
             printf '%s\n' \
@@ -5082,6 +5547,24 @@ _get_about_text() {
                 'script injection for the in-game button. IMPORTANT: requires an' \
                 'unpatched WoW 3.3.5a client; tools like RCEPatcher break the injection.' \
                 'Activate by setting TalentButton.Enable = 1 in mod_talentbutton.conf.'
+            ;;
+        mod-profession-progression)
+            printf '%s\n' \
+                'Unlocks additional primary profession slots as players level their skills.' \
+                'Starts at 2 slots; reaching 75 in both top professions opens a 3rd, 150 a 4th.' \
+                'Each subsequent pair opens the next when both hit the era cap. Era is' \
+                'configurable: Vanilla/TBC/Wrath, with per-era skill caps and profession pools.' \
+                'No SQL required — pure C++ hook on skill-up events.'
+            ;;
+        mod-mount-scaling)
+            printf '%s\n' \
+                'Replaces WoW'"'"'s binary mount-speed tiers with smooth, level-based scaling.' \
+                'Mounts get progressively faster as the character levels instead of jumping at' \
+                'fixed thresholds. Apprentice Riding drops to level 1; Journeyman/Expert/Artisan' \
+                'keep their level gates but scale within each tier, updating live while mounted.' \
+                'Every speed formula parameter is configurable in mount_scaling.conf. A small' \
+                'world SQL (auto-applied) lowers the riding/item level requirements to 1 — after' \
+                'which players should clear their client Cache/WDB folder.'
             ;;
         accountwide)
             printf '%s\n' \
@@ -5222,30 +5705,30 @@ _get_about_text() {
             ;;
         buff-mobs)
             printf '%s\n' \
-                'Multiplies all creature HP (×2), damage (×1.5), armor (×1.5),' \
-                'and attack speed (×0.8 interval = faster). Makes open-world' \
+                'Multiplies all creature HP (x2), damage (x1.5), armor (x1.5),' \
+                'and attack speed (x0.8 interval = faster). Makes open-world' \
                 'mobs noticeably harder without touching dungeon scripting.' \
                 'Multipliers are configurable. Remove applies the exact inverse' \
                 'to restore original values (floating-point accuracy may vary).'
             ;;
         xbuff-mobs)
             printf '%s\n' \
-                'Extreme buff: creature HP×4, damage×2, armor×2, attack speed' \
-                '×0.5 (double attack rate). Designed for hardcore or challenge' \
+                'Extreme buff: creature HPx4, damagex2, armorx2, attack speed' \
+                'x0.5 (double attack rate). Designed for hardcore or challenge' \
                 'servers where trash mobs are genuinely dangerous. Multipliers' \
                 'are configurable. Remove applies the inverse multipliers.'
             ;;
         nerf-mobs)
             printf '%s\n' \
-                'Reduces creature HP (×0.5), damage (×0.75), armor (×0.75),' \
-                'and slows attacks (×1.2 interval). Makes open-world content' \
+                'Reduces creature HP (x0.5), damage (x0.75), armor (x0.75),' \
+                'and slows attacks (x1.2 interval). Makes open-world content' \
                 'more accessible for casual players or fast leveling servers.' \
                 'Multipliers are configurable. Remove applies the inverse.'
             ;;
         baby-mobs)
             printf '%s\n' \
-                'Sets creatures to baby difficulty: HP×0.25, damage×0.25,' \
-                'armor×0.25, very slow attacks (×1.5 interval). Ideal for' \
+                'Sets creatures to baby difficulty: HPx0.25, damagex0.25,' \
+                'armorx0.25, very slow attacks (x1.5 interval). Ideal for' \
                 'families, new players, or near-trivial open-world combat.' \
                 'Multipliers are configurable. Remove applies the exact inverse.'
             ;;
@@ -5289,7 +5772,7 @@ menu_ale_scripts() {
 
         if ! module_is_installed "mod-ale"; then
             printf "  ${RED}✗ mod-ale (ALE Lua Engine) is not installed.${RST}\n"
-            printf "  ${WHITE}Install via main menu option 1, then configure via option 5.${RST}\n"
+            printf "  ${WHITE}Install via Server Modifications → 1, then configure via Configurations → 2.${RST}\n"
             printf "\n  ${DIM}Press ENTER to return...${RST}\n"
             read -r _
             return
@@ -5356,8 +5839,9 @@ menu_ale_scripts() {
         [ "$total_pages" -gt 1 ] && page_hint="   ${WHITE}< >${RST} Page"
         printf "  ${WHITE}i<num>${RST} Install   ${WHITE}r<num>${RST} Remove   ${WHITE}c<num>${RST} Config   ${WHITE}?<num>${RST} About${page_hint}   ${WHITE}ENTER${RST} Back\n"
 
-        if ! _read_menu_input "$(( tlines - 1 ))"; then
-            local _read_rc=$?
+        _read_menu_input "$(( tlines - 1 ))"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -5418,12 +5902,11 @@ menu_ale_scripts() {
                 press_enter
                 ;;
             [?])
-                local anum; anum="${nums//[[:space:]]/}"
-                if ! [[ "$anum" =~ ^[0-9]+$ ]] || \
-                    [ "$anum" -lt 1 ] || [ "$anum" -gt "$total" ]; then
+                if ! _parse_single_index "$nums" "$total"; then
                     print_warning "Invalid script number -- e.g. ?5"
                     press_enter; continue
                 fi
+                local anum="$_PARSED_INDEX"
                 IFS='|' read -r key name url branch <<< "${available_entries[$((anum - 1))]}"
                 show_about "$key" "$name" "$url"
                 ;;
@@ -5445,6 +5928,11 @@ _module_post_install_hook() {
         mod-ah-bot)
             echo ""
             print_info "AH Bot installed — configure a bot character?"
+            if ask_yes_no "Configure AH Bot now?"; then configure_ahbot; fi
+            ;;
+        mod-ah-bot-plus)
+            echo ""
+            print_info "AH Bot Plus installed — configure a bot character?"
             if ask_yes_no "Configure AH Bot now?"; then configure_ahbot; fi
             ;;
         mod-ale)
@@ -5534,10 +6022,39 @@ _module_post_install_hook() {
             print_info "Note: rebuild the worldserver first if the conf.dist is not yet present."
             if ask_yes_no "Configure Talent Button now?"; then configure_module_talentbutton; fi
             ;;
+        mod-profession-progression)
+            echo ""
+            print_info "Note: rebuild the worldserver first if the conf.dist is not yet present."
+            if ask_yes_no "Configure Profession Progression now?"; then configure_module_profession_progression; fi
+            ;;
+        mod-mount-scaling)
+            echo ""
+            print_info "Mount Scaling SQL (lowers riding/item level reqs) auto-applies on next server start."
+            print_info "Note: rebuild the worldserver first if the conf.dist is not yet present."
+            # (Client-cache reminder is shown by configure_module_mount_scaling to avoid duplication.)
+            if ask_yes_no "Configure Mount Scaling now?"; then configure_module_mount_scaling; fi
+            ;;
         mod-learn-spells)
             echo ""
             print_info "Learn Spells requires a conf file — create/activate it now to avoid config spam on every bot login."
             if ask_yes_no "Configure Learn Spells (create conf with defaults) now?"; then configure_module_learn_spells; fi
+            ;;
+        mod-city-bots)
+            echo ""
+            print_info "City Bots needs ONE step the AzerothCore updater cannot do: the 400-bot roster"
+            print_info "lives in data/sql/playerbots, which is never auto-applied (mod-playerbots updates"
+            print_info "acore_playerbots with its own loader). Accounts, characters and world SQL auto-apply."
+            print_info "Order: rebuild → server starts once (creates acore_playerbots) → import roster → restart."
+            if ask_yes_no "Import the City Bots roster and set up its conf now?"; then
+                configure_module_city_bots
+                if [ "$CITY_BOTS_ROSTER_IMPORTED" = 1 ] && [ "$CITY_BOTS_WORLD_RESTARTED" != 1 ] \
+                   && [ -n "$(_city_bots_service_container ac-worldserver)" ] \
+                   && ask_yes_no "Restart the worldserver now so the city bots log in? (only useful once it was rebuilt with City Bots)"; then
+                    (cd "$SERVER_DIR" && docker compose restart -t 60 ac-worldserver) || print_warning "Restart failed — use Server Controls → Restart."
+                fi
+            else
+                print_info "Later: Modules → c<num> (Configure) on City Bots does the import."
+            fi
             ;;
     esac
 }
@@ -5653,8 +6170,9 @@ menu_modules() {
         [ "$total_pages" -gt 1 ] && page_hint="   ${WHITE}< >${RST} Page"
         printf "  ${WHITE}i<num>${RST} Install   ${WHITE}r<num>${RST} Remove   ${WHITE}c<num>${RST} Config   ${WHITE}?<num>${RST} About${page_hint}   ${WHITE}ENTER${RST} Back\n"
 
-        if ! _read_menu_input "$(( tlines - 1 ))"; then
-            local _read_rc=$?
+        _read_menu_input "$(( tlines - 1 ))"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -5693,6 +6211,21 @@ menu_modules() {
                     if ! ask_yes_no "Continue anyway?"; then continue; fi
                 fi
 
+                # ── Incompatibility guard: AHbot Plus ↔ original AH Bot ──
+                if [ "$key" = "mod-ah-bot-plus" ] && module_is_installed "mod-ah-bot"; then
+                    print_error "AHbot Plus is incompatible with the original Auction House Bot!"
+                    print_info "Both modules define the same C++ classes — they cannot compile together."
+                    print_info "Remove 'mod-ah-bot' first (r<num> in this menu), rebuild the worldserver,"
+                    print_info "then re-install AHbot Plus afterward."
+                    press_enter; continue
+                fi
+                if [ "$key" = "mod-ah-bot" ] && module_is_installed "mod-ah-bot-plus"; then
+                    print_error "Original AH Bot is incompatible with AH Bot Plus!"
+                    print_info "Remove 'mod-ah-bot-plus' first (r<num> in this menu), rebuild the worldserver,"
+                    print_info "then re-install the original AH Bot afterward."
+                    press_enter; continue
+                fi
+                # ────────────────────────────────────────────────────────────
                 print_header
                 module_install "$key" "$name" "$url" "$sql_dirs" || true
                 upsert_mod_commands "$key"
@@ -5747,16 +6280,16 @@ menu_modules() {
                 press_enter
                 ;;
             c)
-                local cnum; cnum="${nums//[[:space:]]/}"
-                if ! [[ "$cnum" =~ ^[0-9]+$ ]] || \
-                    [ "$cnum" -lt 1 ] || [ "$cnum" -gt "$total" ]; then
+                if ! _parse_single_index "$nums" "$total"; then
                     print_warning "Invalid module number — e.g. c3"
                     press_enter; continue
                 fi
+                local cnum="$_PARSED_INDEX"
                 IFS='|' read -r key name _ _ <<< "${available_entries[$((cnum - 1))]}"
                 print_header
                 case "$key" in
                     mod-ah-bot)                  configure_ahbot ;;
+                    mod-ah-bot-plus)             configure_ahbot ;;
                     mod-ale)                     configure_ale ;;
                     mod-arac)                    configure_mod_arac ;;
                     mod-challenge-modes)         configure_module_challenge_modes ;;
@@ -5766,6 +6299,9 @@ menu_modules() {
                     mod-quest-loot-party)        configure_module_quest_loot_party ;;
                     mod-talentbutton)            configure_module_talentbutton ;;
                     mod-learn-spells)            configure_module_learn_spells ;;
+                    mod-profession-progression)  configure_module_profession_progression ;;
+                    mod-mount-scaling)           configure_module_mount_scaling ;;
+                    mod-city-bots)               configure_module_city_bots ;;
                     *)
                         print_info "$name has no dedicated configure option."
                         print_info "Edit its .conf file in $SERVER_DIR/env/dist/etc/modules/ directly."
@@ -5774,12 +6310,11 @@ menu_modules() {
                 press_enter
                 ;;
             [?])
-                local anum; anum="${nums//[[:space:]]/}"
-                if ! [[ "$anum" =~ ^[0-9]+$ ]] || \
-                    [ "$anum" -lt 1 ] || [ "$anum" -gt "$total" ]; then
+                if ! _parse_single_index "$nums" "$total"; then
                     print_warning "Invalid module number -- e.g. ?3"
                     press_enter; continue
                 fi
+                local anum="$_PARSED_INDEX"
                 IFS='|' read -r key name url _sql_dirs <<< "${available_entries[$((anum - 1))]}"
                 show_about "$key" "$name" "$url"
                 ;;
@@ -5797,10 +6332,13 @@ _module_conf_name() {
         mod-1v1-arena)                  echo "1v1arena.conf" ;;
         mod-aoe-loot)                   echo "mod_aoe_loot.conf" ;;
         mod-ah-bot)                     echo "mod_ahbot.conf" ;;
+        mod-ah-bot-plus)                echo "mod_ahbot.conf" ;;
         mod-autobalance)                echo "AutoBalance.conf" ;;
         mod-arac)                       echo "" ;;
         mod-dungeon-master)             echo "mod_dungeon_master.conf" ;;
         mod-talentbutton)               echo "mod_talentbutton.conf" ;;
+        mod-profession-progression)     echo "mod-profession-progression.conf" ;;
+        mod-mount-scaling)              echo "mount_scaling.conf" ;;
         mod-ale)                        echo "mod_ale.conf" ;;
         mod-player-bot-level-brackets)  echo "mod_player_bot_level_brackets.conf" ;;
         mod-challenge-modes)            echo "challenge_modes.conf" ;;
@@ -5837,7 +6375,7 @@ _module_conf_dist_path() {
 
 _module_conf_sync_legacy_if_needed() {
     local key="$1"
-    [ "$key" != "mod-ah-bot" ] && return 0
+    [[ "$key" != "mod-ah-bot" && "$key" != "mod-ah-bot-plus" ]] && return 0
     local active legacy
     active=$(_module_conf_active_path "$key") || return 0
     legacy="$SERVER_DIR/conf/modules/mod_ahbot.conf"
@@ -5906,7 +6444,19 @@ _module_conf_hints() {
                 '  - AuctionHouseBot.EnableBuyer' \
                 '  - AuctionHouseBot.Account / GUID / GUIDs' \
                 '  - AuctionHouseBot.Trace* debugging flags' \
-                'Tip: use top-level option 4 for guided AH Bot setup.'
+                'Tip: use Configurations → 1 (Configure AH Bot) for guided setup.'
+            ;;
+        mod-ah-bot-plus)
+            printf '%s\n' \
+                'Common options:' \
+                '  - AuctionHouseBot.GUIDs               (bot character GUID — set via Configure)' \
+                '  - AuctionHouseBot.EnableSeller         (true/false)' \
+                '  - AuctionHouseBot.Buyer.Enabled        (true/false)' \
+                '  - AuctionHouseBot.ItemsPerCycle        (listings per update, default 150)' \
+                '  - AuctionHouseBot.MinutesBetweenSellCycle' \
+                '  - AuctionHouseBot.ListProportion.*     (per-category/quality weighting)' \
+                '  - AuctionHouseBot.AdvancedListingRules.UseDropRates.Enabled' \
+                'Tip: use Configurations → 1 (Configure AH Bot) for guided setup.'
             ;;
         mod-autobalance)
             printf '%s\n' \
@@ -5920,7 +6470,7 @@ _module_conf_hints() {
                 'Common options:' \
                 '  - ALE.ScriptPath' \
                 '  - ALE.EnableLuaEngine' \
-                'Tip: use top-level option 5 for guided ALE setup.'
+                'Tip: use Configurations → 2 (Configure ALE) for guided setup.'
             ;;
         mod-player-bot-level-brackets)
             printf '%s\n' \
@@ -5991,6 +6541,16 @@ _module_conf_hints() {
                 '  - UseCollectionSystem / UseVendorInterface' \
                 '  - AllowHiddenTransmog'
             ;;
+        mod-mount-scaling)
+            printf '%s\n' \
+                'Common options:' \
+                '  - MountScaling.Enable' \
+                '  - MountScaling.Ground.SpeedPerLevel / MinSpeed / MaxSpeed' \
+                '  - MountScaling.Ground.Journeyman.SpeedPerLevel / MinSpeed / MaxSpeed' \
+                '  - MountScaling.Flying.Expert.SpeedPerLevel / MinSpeed / MaxSpeed' \
+                '  - MountScaling.Flying.Artisan.SpeedPerLevel / MinSpeed / MaxSpeed' \
+                'After the SQL applies, players must clear their client Cache/WDB folder.'
+            ;;
     esac
 }
 # Show unified module list with conf status and actions for managing conf files
@@ -6046,8 +6606,9 @@ menu_module_management() {
         [ "$total_pages" -gt 1 ] && page_hint="   ${WHITE}< >${RST} Page"
         printf "  ${WHITE}a<num>${RST} Activate conf   ${WHITE}e<num>${RST} Edit conf   ${WHITE}r<num>${RST} Reset defaults   ${WHITE}?<num>${RST} Help${page_hint}   ${WHITE}ENTER${RST} Back\n"
 
-        if ! _read_menu_input "$(( tlines - 1 ))"; then
-            local _read_rc=$?
+        _read_menu_input "$(( tlines - 1 ))"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -6111,7 +6672,7 @@ menu_module_management() {
                 fi
                 if ! module_is_installed "$key"; then
                     print_warning "$name is not installed."
-                    print_info "Install it first via main menu option 1 (Manage AzerothCore Modules), then rebuild via option 7 (Rebuild worldserver)."
+                    print_info "Install it first via Server Modifications → 1 (Manage AzerothCore Modules), then rebuild via Configurations → 5 (Rebuild worldserver)."
                     press_enter
                     continue
                 fi
@@ -6124,7 +6685,7 @@ menu_module_management() {
                 if [ "${action,,}" = "a" ]; then
                     if [ -z "$conf_dist" ] || [ ! -f "$conf_dist" ]; then
                         print_warning "Template .dist not found for $name."
-                        print_info "Run top-level option Rebuild worldserver, then try again."
+                        print_info "Run Configurations → 5 (Rebuild worldserver), then try again."
                         press_enter
                         continue
                     fi
@@ -6161,7 +6722,7 @@ menu_module_management() {
                 if [ "${action,,}" = "r" ]; then
                     if [ -z "$conf_dist" ] || [ ! -f "$conf_dist" ]; then
                         print_warning "Template .dist not found for $name."
-                        print_info "Run top-level option Rebuild worldserver, then try again."
+                        print_info "Run Configurations → 5 (Rebuild worldserver), then try again."
                         press_enter
                         continue
                     fi
@@ -6238,13 +6799,14 @@ show_first_run_welcome() {
     echo -e "${GOLD}  1) AzerothCore Modules${RST}"
     echo -e "${WHITE}     C++ plugins that rebuild into the worldserver binary. Add new${RST}"
     echo -e "${WHITE}     features, mechanics, and systems. Require a ${BOLD}worldserver rebuild${RST}"
-    echo -e "${WHITE}     (30–90 min on Steam Deck) before they take effect.${RST}"
+    echo -e "${WHITE}     (30-90 min on Steam Deck) before they take effect.${RST}"
     echo ""
     echo -e "${GOLD}  2) ALE Lua Mods${RST}"
     echo -e "${WHITE}     Lightweight Lua scripts that run inside the server at runtime —${RST}"
     echo -e "${WHITE}     no rebuild needed after the first time. ${BOLD}Requires the AzerothCore${RST}"
     echo -e "${WHITE}     ${BOLD}Lua Engine (ALE) module to be installed and configured first${RST}${WHITE}.${RST}"
-    echo -e "${WHITE}     Install ALE via option 1, then configure it via option 5.${RST}"
+    echo -e "${WHITE}     Install ALE via Server Modifications → 1 (Modules), then configure${RST}"
+    echo -e "${WHITE}     it via Configurations → 2 (Configure ALE).${RST}"
     echo ""
     echo -e "${GOLD}  3) SQL Mods${RST}"
     echo -e "${WHITE}     Direct database tweaks: buff/nerf mobs, custom login messages,${RST}"
@@ -6255,29 +6817,29 @@ show_first_run_welcome() {
     echo -e "${WHITE}${BOLD}A few things to know:${RST}"
     echo ""
     echo -e "${GREEN}  ✓${RST} ${WHITE}Nothing changes until you explicitly choose an action.${RST}"
-    echo -e "${WHITE}    Options 8 (Server status) and 12 (View logs) are read-only.${RST}"
+    echo -e "${WHITE}    Server Controls → 1 (Server status) and 5 (View logs) are read-only.${RST}"
     echo ""
     echo -e "${GREEN}  ✓${RST} ${WHITE}You'll be asked before anything destructive.${RST}"
     echo -e "${WHITE}    Installs, removes, rebuilds, and database operations all ask first.${RST}"
     echo ""
-    echo -e "${GREEN}  ✓${RST} ${WHITE}Option 14 → Server Maintenance has backup, restore, and repair tools.${RST}"
+    echo -e "${GREEN}  ✓${RST} ${WHITE}Main Menu → 4) Server Maintenance has backup, restore, repair, and update tools.${RST}"
     echo -e "${WHITE}    Repair only clears SQL update-tracking rows — it never drops tables.${RST}"
     echo ""
 
     if [ "$user_module_count" -eq 0 ]; then
         echo -e "${WHITE}${BOLD}Suggested first steps for a fresh install:${RST}"
-        echo -e "${WHITE}  1. Option ${CYAN}8${WHITE} (Server status) — confirm your containers are running${RST}"
-        echo -e "${WHITE}  2. Option ${CYAN}3${WHITE} (SQL Mods) — safe first tweaks, no rebuild needed${RST}"
-        echo -e "${WHITE}  3. Option ${CYAN}1${WHITE} (Modules) — browse and install C++ modules${RST}"
-        echo -e "${WHITE}  4. Option ${CYAN}5${WHITE} (Configure ALE) — if you installed the ALE module,${RST}"
-        echo -e "${WHITE}     configure it here, then use option ${CYAN}2${WHITE} to add Lua mods${RST}"
+        echo -e "${WHITE}  1. Server Controls → 1 (Server status) — confirm your containers are running${RST}"
+        echo -e "${WHITE}  2. Server Modifications → 3 (SQL Mods) — safe first tweaks, no rebuild needed${RST}"
+        echo -e "${WHITE}  3. Server Modifications → 1 (Modules) — browse and install C++ modules${RST}"
+        echo -e "${WHITE}  4. Configurations → 2 (Configure ALE) — if you installed the ALE module,${RST}"
+        echo -e "${WHITE}     configure it here, then use Server Modifications → 2 to add Lua mods${RST}"
     else
         echo -e "${WHITE}${BOLD}Useful options for an existing install:${RST}"
-        echo -e "${WHITE}  • Option ${CYAN}1${WHITE} (Modules) — browse installed and available C++ modules${RST}"
-        echo -e "${WHITE}  • Option ${CYAN}2${WHITE} (ALE Lua Mods) — manage Lua scripts (needs ALE installed)${RST}"
-        echo -e "${WHITE}  • Option ${CYAN}3${WHITE} (SQL Mods) — database tweaks, no rebuild required${RST}"
-        echo -e "${WHITE}  • Option ${CYAN}8${WHITE} (Server status) — check container state${RST}"
-        echo -e "${WHITE}  • Option ${CYAN}14${WHITE} (Server Maintenance) — backup, restore, repair${RST}"
+        echo -e "${WHITE}  • Server Modifications → 1 (Modules) — browse installed and available C++ modules${RST}"
+        echo -e "${WHITE}  • Server Modifications → 2 (ALE Lua Mods) — manage Lua scripts (needs ALE installed)${RST}"
+        echo -e "${WHITE}  • Server Modifications → 3 (SQL Mods) — database tweaks, no rebuild required${RST}"
+        echo -e "${WHITE}  • Server Controls → 1 (Server status) — check container state${RST}"
+        echo -e "${WHITE}  • ${CYAN}Main Menu → 4)${WHITE} Server Maintenance — backup, restore, repair, updates${RST}"
     fi
     echo ""
     echo -e "${DIM}This welcome shows once per install. The marker file at${RST}"
@@ -6290,10 +6852,10 @@ show_first_run_welcome() {
     echo -e "${WHITE}Some mods include WoW client addons. Detecting your client${RST}"
     echo -e "${WHITE}folder now lets the manager auto-install them for you.${RST}"
     echo ""
-    if ask_yes_no "Detect WoW client folder now? (can skip and do later via option 16)"; then
+    if ask_yes_no "Detect WoW client folder now? (can skip and do later via Configurations → C)"; then
         detect_wow_client || true
     else
-        print_info "You can set this anytime from the main menu → option 16."
+        print_info "You can set this anytime from Configurations → C (Set WoW Client Folder)."
     fi
     echo ""
     press_enter
@@ -6369,8 +6931,9 @@ menu_sql_mods() {
         [ "$total_pages" -gt 1 ] && page_hint="   ${WHITE}< >${RST} Page"
         printf "  ${WHITE}i<num>${RST} Install   ${WHITE}r<num>${RST} Remove   ${WHITE}c<num>${RST} Config   ${WHITE}?<num>${RST} About${page_hint}   ${WHITE}ENTER${RST} Back\n"
 
-        if ! _read_menu_input "$(( tlines - 1 ))"; then
-            local _read_rc=$?
+        _read_menu_input "$(( tlines - 1 ))"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -6508,8 +7071,8 @@ fix_dbimport_table_exists() {
     else
         print_info "No untracked files found (all already marked or no known files)."
         if [ "$skipped" -gt 0 ]; then
-            print_info "If ac-db-import still fails, try option 1 (Repair install state) to"
-            print_info "clear stale hashes and force a re-apply with mode C (Clear tracking)."
+            print_info "If ac-db-import still fails, try option 1 (Repair install state) in"
+            print_info "Server Maintenance to clear stale hashes and force a re-apply."
         fi
     fi
 }
@@ -6715,7 +7278,614 @@ cleanup_docker() {
     echo ""
     echo -e "${WHITE}Next step: rebuild the worldserver${RST}"
     echo -e "  ${CYAN}Configuration → Rebuild Worldserver${RST}"
-    echo -e "${DIM}  The first rebuild after this will take 30–90 min (full recompile).${RST}"
+    echo -e "${DIM}  The first rebuild after this will take 30-90 min (full recompile).${RST}"
+}
+
+# ─────────────────────────────────────────────────────────────
+# SERVER UPDATES
+# ─────────────────────────────────────────────────────────────
+update_azerothcore() {
+    print_step "Update AzerothCore"
+    echo ""
+
+    # Base / npcbots: no local source tree — offer docker image pull instead
+    if [ "$SERVER_TYPE" != "playerbots" ]; then
+        echo -e "${WHITE}Your server type (${CYAN}${SERVER_TYPE}${WHITE}) uses prebuilt Docker images.${RST}"
+        echo -e "${WHITE}There is no local source code to update — instead, we can pull${RST}"
+        echo -e "${WHITE}the latest prebuilt images from Docker Hub.${RST}"
+        echo ""
+        print_warning "This will download updated images; a server restart is required to apply them."
+        print_warning "Back up your databases before proceeding. This MAY break your server if the new images are incompatible with your current database or modules. Do NOT update regularly without checking the AzerothCore changelog for breaking changes."
+        echo ""
+        if ! ask_yes_no "Pull latest Docker images for AzerothCore?"; then return; fi
+        echo ""
+        print_info "Pulling latest AzerothCore images (this may take a few minutes)..."
+        if (cd "$SERVER_DIR" && docker compose pull 2>&1); then
+            echo ""
+            print_success "Images updated. Restart the server (Server Controls → Restart) to apply."
+        else
+            echo ""
+            print_error "Image pull failed. Check your internet connection and try again."
+        fi
+        return
+    fi
+
+    # Playerbots: full source-build via git pull + rebuild
+    echo -e "${WHITE}This updates AzerothCore's source code and rebuilds the server.${RST}"
+    echo -e "${WHITE}The rebuild typically takes ${CYAN}30-90 minutes${WHITE} depending on your hardware.${RST}"
+    echo ""
+    print_warning "⚠️  BEFORE UPDATING — PLEASE NOTE:"
+    echo -e "${WHITE}  • AzerothCore updates may introduce breaking changes.${RST}"
+    echo -e "${WHITE}  • Database schemas may be altered by the DB import on next start.${RST}"
+    echo -e "${WHITE}  • Module C++ code may fail to compile against a newer AzerothCore version.${RST}"
+    echo -e "${WHITE}  • ${BOLD}We strongly recommend backing up your databases first.${RST}"
+    echo ""
+    if ask_yes_no "Back up databases now before proceeding?"; then
+        echo ""
+        if ! _maintenance_backup_all; then
+            echo ""
+            print_warning "Backup did not complete successfully."
+            if ! ask_yes_no "Continue with the update anyway (without a backup)?"; then
+                print_info "Update cancelled."
+                return
+            fi
+        fi
+        echo ""
+    else
+        if ! ask_yes_no "Skip backup and continue anyway?"; then
+            print_info "Update cancelled."
+            return
+        fi
+    fi
+
+    # Verify the source tree is a git repository
+    if [ ! -d "$SERVER_DIR/.git" ]; then
+        print_error "SERVER_DIR ($SERVER_DIR) does not appear to be a git repository."
+        print_info "Cannot update — the source tree may have been set up manually."
+        return 1
+    fi
+
+    # Show current state; guard against detached HEAD
+    echo ""
+    local cur_branch cur_hash
+    cur_branch=$(git -C "$SERVER_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+    cur_hash=$(git -C "$SERVER_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+
+    if [ -z "$cur_branch" ] || [ "$cur_branch" = "HEAD" ]; then
+        print_error "Repository is in detached HEAD state — cannot safely update."
+        print_info "Check out the correct branch first:"
+        print_info "  git -C \"$SERVER_DIR\" checkout Playerbot"
+        return 1
+    fi
+
+    print_info "Current branch: ${CYAN}${cur_branch}${RST}  (${DIM}${cur_hash}${RST})"
+    echo ""
+
+    if ! ask_yes_no "Proceed with git pull and full rebuild?"; then
+        print_info "Update cancelled."
+        return
+    fi
+
+    echo ""
+    print_info "Fetching latest changes from remote..."
+    if ! git -C "$SERVER_DIR" fetch origin 2>&1; then
+        print_error "git fetch failed. Check your internet connection."
+        return 1
+    fi
+
+    # Verify remote tracking ref exists before comparing
+    local local_hash remote_hash
+    local_hash=$(git -C "$SERVER_DIR" rev-parse HEAD 2>/dev/null || echo "")
+    remote_hash=$(git -C "$SERVER_DIR" rev-parse "refs/remotes/origin/${cur_branch}" 2>/dev/null || echo "")
+
+    if [ -z "$remote_hash" ]; then
+        print_error "Could not find remote branch: origin/${cur_branch}"
+        print_info "Verify the remote exists with:  git -C \"$SERVER_DIR\" remote -v"
+        return 1
+    fi
+
+    if [ "$local_hash" = "$remote_hash" ]; then
+        echo ""
+        print_success "AzerothCore is already up to date (${cur_hash})."
+        echo -e "${DIM}  No rebuild needed — nothing changed.${RST}"
+        return
+    fi
+
+    print_info "Merging changes..."
+    if ! git -C "$SERVER_DIR" merge --ff-only "origin/${cur_branch}" 2>&1; then
+        echo ""
+        print_error "Merge failed — local source tree has diverged or has uncommitted changes."
+        print_info "Inspect with:  git -C \"$SERVER_DIR\" status"
+        print_info "To force-sync (discards any local edits):"
+        print_info "  git -C \"$SERVER_DIR\" reset --hard origin/${cur_branch}"
+        return 1
+    fi
+
+    local new_hash
+    new_hash=$(git -C "$SERVER_DIR" rev-parse --short HEAD 2>/dev/null)
+    echo ""
+    print_success "Source updated: ${DIM}${cur_hash}${RST} → ${GREEN}${new_hash}${RST}"
+    echo ""
+
+    # Update bundled mod-playerbots if present.
+    # Core and mod-playerbots are tightly coupled — a failure here is critical.
+    local pb_dir="$SERVER_DIR/modules/mod-playerbots"
+    if [ -d "$pb_dir/.git" ]; then
+        print_info "Updating bundled mod-playerbots module..."
+        local pb_branch
+        pb_branch=$(git -C "$pb_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "master")
+        if git -C "$pb_dir" fetch origin "$pb_branch" --depth=1 2>&1 && \
+           git -C "$pb_dir" reset --hard FETCH_HEAD 2>&1; then
+            print_success "mod-playerbots updated."
+        else
+            echo ""
+            print_error "mod-playerbots update failed."
+            print_warning "Core and mod-playerbots may now be out of sync, which can cause build failures."
+            if ! ask_yes_no "Continue with the rebuild anyway?"; then
+                print_info "Rebuild cancelled. Resolve mod-playerbots manually before retrying."
+                return 1
+            fi
+        fi
+        echo ""
+    fi
+
+    print_info "Starting rebuild — this will take 30-90 minutes..."
+    echo -e "${DIM}  Follow progress in another terminal:${RST}"
+    echo -e "${DIM}  docker compose -f \"${SERVER_DIR}/docker-compose.yml\" logs -f ac-worldserver${RST}"
+    echo ""
+    if (cd "$SERVER_DIR" && docker compose up -d --build 2>&1); then
+        echo ""
+        print_success "Rebuild complete and server started!"
+        echo -e "${WHITE}AzerothCore will apply any new DB migrations automatically on first start.${RST}"
+    else
+        echo ""
+        print_error "Build failed. Check the output above for compiler errors."
+        print_info "Common fixes:"
+        print_info "  • Remove a recently added module that may be incompatible with this version"
+        print_info "  • Run  Server Maintenance → Clean Docker cache / build artifacts  then retry"
+    fi
+}
+
+# Pull the latest commit for a shallow-cloned module directory.
+# Uses fetch + reset --hard to handle diverged shallow histories reliably.
+_module_git_pull() {
+    local mod_dir="$1"
+    local branch
+    branch=$(git -C "$mod_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "master")
+    git -C "$mod_dir" fetch origin "$branch" --depth=1 2>/dev/null && \
+    git -C "$mod_dir" reset --hard FETCH_HEAD 2>/dev/null
+}
+
+update_all_modules() {
+    print_step "Update All Modules"
+    echo ""
+
+    if [ "$SERVER_TYPE" != "playerbots" ]; then
+        print_warning "Module updates only apply to Playerbots (source-build) installs."
+        print_info "Base and NPCBots installs use prebuilt images; modules are not separately compiled."
+        return
+    fi
+
+    # Gather installed C++ modules from the registry
+    local -a update_keys=()
+    local -a update_names=()
+    local entry key name url _db
+    for entry in "${MODULE_REGISTRY[@]}"; do
+        IFS='|' read -r key name url _db <<< "$entry"
+        if module_is_installed "$key"; then
+            update_keys+=("$key")
+            update_names+=("$name")
+        fi
+    done
+
+    # mod-playerbots is bundled with the source build, not in MODULE_REGISTRY
+    if [ -d "$SERVER_DIR/modules/mod-playerbots/.git" ]; then
+        update_keys+=("mod-playerbots")
+        update_names+=("Playerbots (bundled)")
+    fi
+
+    if [ "${#update_keys[@]}" -eq 0 ]; then
+        print_info "No modules currently installed."
+        return
+    fi
+
+    echo -e "${WHITE}Installed modules that will be updated:${RST}"
+    echo ""
+    local i
+    for (( i=0; i<${#update_keys[@]}; i++ )); do
+        printf "  ${WHITE}%2d)${RST} %s\n" "$((i+1))" "${update_names[$i]}"
+    done
+    echo ""
+    print_warning "C++ module changes require a worldserver rebuild to take effect."
+    print_warning "Module SQL updates may alter your databases on next server start."
+    echo ""
+    if ask_yes_no "Back up databases before updating modules?"; then
+        echo ""
+        if ! _maintenance_backup_all; then
+            echo ""
+            print_warning "Backup did not complete successfully."
+            if ! ask_yes_no "Continue with module updates anyway (without a backup)?"; then
+                print_info "Update cancelled."
+                return
+            fi
+        fi
+        echo ""
+    fi
+
+    if ! ask_yes_no "Pull latest changes for all installed modules?"; then
+        print_info "Update cancelled."
+        return
+    fi
+
+    echo ""
+    local -a updated_mods=()
+    local -a uptodate_mods=()
+    local -a failed_mods=()
+
+    for (( i=0; i<${#update_keys[@]}; i++ )); do
+        local mod_key="${update_keys[$i]}"
+        local mod_name="${update_names[$i]}"
+        local mod_dir="$SERVER_DIR/modules/$mod_key"
+        printf "  ${BLUE}→${RST} %-50s" "$mod_name ..."
+        local before_hash after_hash
+        before_hash=$(git -C "$mod_dir" rev-parse --short HEAD 2>/dev/null || echo "")
+        if _module_git_pull "$mod_dir"; then
+            after_hash=$(git -C "$mod_dir" rev-parse --short HEAD 2>/dev/null || echo "")
+            if [ "$before_hash" != "$after_hash" ]; then
+                printf "${GREEN}updated${RST} ${DIM}(%s → %s)${RST}\n" "$before_hash" "$after_hash"
+                updated_mods+=("$mod_name")
+            else
+                printf "${DIM}already up to date${RST}\n"
+                uptodate_mods+=("$mod_name")
+            fi
+        else
+            printf "${RED}failed${RST}\n"
+            failed_mods+=("$mod_name")
+        fi
+    done
+
+    echo ""
+    print_success "Results: ${#updated_mods[@]} updated, ${#uptodate_mods[@]} up to date, ${#failed_mods[@]} failed."
+    echo ""
+
+    if [ "${#failed_mods[@]}" -gt 0 ]; then
+        print_warning "Failed modules:"
+        for m in "${failed_mods[@]}"; do
+            echo -e "  ${RED}✗${RST} $m"
+        done
+        print_info "Try removing and reinstalling the failed module via Server Modifications → Manage Modules."
+        echo ""
+    fi
+
+    if [ "${#updated_mods[@]}" -gt 0 ]; then
+        echo -e "${WHITE}Some modules were updated and require a rebuild to take effect.${RST}"
+        echo ""
+        if ask_yes_no "Rebuild the worldserver now? (30-90 min)"; then
+            echo ""
+            print_info "Starting rebuild..."
+            if (cd "$SERVER_DIR" && docker compose up -d --build 2>&1); then
+                echo ""
+                print_success "Rebuild complete and server restarted!"
+            else
+                echo ""
+                print_error "Rebuild failed. Check the output above for errors."
+                print_info "Retry via  Configuration → Rebuild Worldserver."
+            fi
+        else
+            print_info "Rebuild skipped. Run  Configuration → Rebuild Worldserver  when ready."
+        fi
+    fi
+}
+
+# ─────────────────────────────────────────────────────────────
+# MOVE SERVER FILES
+# ─────────────────────────────────────────────────────────────
+# Relocates the server source/config/data directory to a new path
+# (e.g. an external drive or SD card). Docker containers/images always
+# live on the main disk — only the files in SERVER_DIR move.
+# After a successful move the old location can be removed or replaced with
+# a symlink so wow-manage.sh auto-detects the server on next launch.
+move_server_files() {
+    print_step "Move Server Files"
+
+    echo ""
+    echo -e "  ${WHITE}${BOLD}Current location:${RST} ${CYAN}${SERVER_DIR}${RST}"
+
+    local src_size
+    src_size=$(du -sh "$SERVER_DIR" 2>/dev/null | awk '{print $1}')
+    echo -e "  ${DIM}Disk usage: ${src_size:-unknown}${RST}"
+    echo ""
+    echo -e "  ${WHITE}You can move the server files to another location,${RST}"
+    echo -e "  ${WHITE}such as an external drive or SD card.${RST}"
+    echo ""
+    echo -e "  ${YELLOW}⚠️  Docker containers (compiled images) stay on the main disk.${RST}"
+    echo -e "  ${YELLOW}Only source code, configs, and data files are moved.${RST}"
+    echo ""
+    echo -e "  ${DIM}The server must be stopped before moving.${RST}"
+    echo -e "  ${DIM}A symlink will be offered at the old location so this tool${RST}"
+    echo -e "  ${DIM}can still find your server automatically next time.${RST}"
+    echo ""
+    echo -ne "  ${WHITE}New location (ENTER to cancel): ${RST}"
+    read -r raw_dest
+
+    [ -z "$raw_dest" ] && { print_info "Cancelled."; return; }
+
+    # Expand ~ and ensure absolute path
+    raw_dest="${raw_dest/#\~/$HOME}"
+    if [[ "$raw_dest" != /* ]]; then
+        raw_dest="$(pwd)/$raw_dest"
+    fi
+
+    # Canonicalize both source and destination to prevent alias/subdirectory bypasses
+    local new_dir canon_src
+    new_dir=$(realpath -m -- "$raw_dest")
+    canon_src=$(realpath -m -- "$SERVER_DIR")
+
+    # Reject same-as-current or either path being inside the other
+    if [[ "$new_dir" == "$canon_src" ]]; then
+        print_error "New location is the same as the current one. Nothing to do."
+        return
+    fi
+    if [[ "$new_dir" == "$canon_src/"* || "$canon_src" == "$new_dir/"* ]]; then
+        print_error "New location cannot be inside (or contain) the current server directory."
+        return
+    fi
+
+    # Reject dangerous / well-known system roots and their subdirectories.
+    case "$new_dir" in
+        /|"$HOME"|"$HOME"/*|/root|/root/*|/tmp|/tmp/*|/var|/var/*|/etc|/etc/*|/usr|/usr/*|/boot|/boot/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*)
+            print_error "Cannot move to '${new_dir}' — choose a dedicated subdirectory."
+            return
+            ;;
+    esac
+
+    # Reject if destination already exists and is not a directory (incl. dangling symlinks)
+    if [[ ( -e "$new_dir" || -L "$new_dir" ) && ! -d "$new_dir" ]]; then
+        print_error "Destination exists but is not a directory: $new_dir"
+        return
+    fi
+
+    # Reject non-empty destination — prevents silent merging into an existing install
+    if [[ -d "$new_dir" ]] && [[ -n "$(ls -A "$new_dir" 2>/dev/null)" ]]; then
+        print_error "Destination already exists and is not empty: $new_dir"
+        print_info "Choose a new, empty, or nonexistent directory."
+        return
+    fi
+
+    # Parent must already exist (guards against unmounted drives silently resolving to main disk)
+    local new_parent
+    new_parent="$(dirname "$new_dir")"
+    if [[ ! -d "$new_parent" ]]; then
+        print_error "Parent directory does not exist: $new_parent"
+        print_info "Make sure your external drive or SD card is mounted first."
+        return
+    fi
+
+    # Write-access probe on the destination parent
+    local _probe
+    _probe=$(mktemp "$new_parent/.dml_probe_dad" 2>/dev/null) || {
+        print_error "Cannot write to: $new_parent"
+        print_info "Check permissions or ensure the drive is mounted."
+        return
+    }
+    rm -f "$_probe"
+
+    # Free space check — require source size + 2 GB headroom
+    local _space_target
+    [[ -d "$new_dir" ]] && _space_target="$new_dir" || _space_target="$new_parent"
+
+    local avail_gb src_gb
+    src_gb=$(du -sB1G "$SERVER_DIR" 2>/dev/null | awk '{print $1}')
+    if [[ -z "$src_gb" || ! "$src_gb" =~ ^[0-9]+$ ]]; then
+        print_error "Could not determine size of ${SERVER_DIR}. Cannot proceed safely."
+        return
+    fi
+    local need_gb=$(( src_gb + 2 ))
+
+    avail_gb=$(df -BG "$_space_target" 2>/dev/null | awk 'NR==2 {print $4}' | sed 's/G//' | tr -d ' ')
+    if [[ -z "$avail_gb" ]]; then
+        print_error "Could not determine free space at ${_space_target}."
+        return
+    fi
+    if [[ "$avail_gb" -lt "$need_gb" ]]; then
+        print_error "Not enough space at ${_space_target}. Need ~${need_gb} GB, found ${avail_gb} GB."
+        return
+    fi
+    print_success "${avail_gb} GB available at ${_space_target} (need ~${need_gb} GB)"
+
+    # Note if basenames differ — Docker Compose project name will need preserving
+    local old_basename new_basename
+    old_basename=$(basename "$SERVER_DIR")
+    new_basename=$(basename "$new_dir")
+
+    echo ""
+    echo -e "  ${WHITE}${BOLD}From:${RST} ${CYAN}${SERVER_DIR}${RST}"
+    echo -e "  ${WHITE}${BOLD}To:  ${RST} ${CYAN}${new_dir}${RST}"
+    if [[ "$old_basename" != "$new_basename" ]]; then
+        echo ""
+        echo -e "  ${YELLOW}⚠️  Directory basename changes: '${old_basename}' → '${new_basename}'${RST}"
+        echo -e "  ${YELLOW}COMPOSE_PROJECT_NAME will be written to .env to preserve your${RST}"
+        echo -e "  ${YELLOW}Docker Compose project and prevent orphaned containers/volumes.${RST}"
+    fi
+    echo ""
+    if ! ask_yes_no "Proceed with move?"; then
+        print_info "Cancelled."
+        return
+    fi
+
+    # ── Stop all project containers (including DB) ────────────────────
+    # Always run compose down to remove stale stopped containers before moving,
+    # preventing Compose project-name confusion after a rename. Named volumes
+    # are NOT removed (no -v flag) — character/world data is preserved.
+    refresh_container_names
+    local any_running=false
+    local _c
+    for _c in "$WORLD_CONTAINER" "$AUTH_CONTAINER" "$DB_CONTAINER"; do
+        [ -n "$_c" ] && container_running "$_c" && any_running=true
+    done
+
+    if [[ "$any_running" == true ]]; then
+        print_warning "Server is running — it must be stopped before moving files."
+        if ! ask_yes_no "Stop the server now?"; then
+            print_info "Move cancelled. Stop the server manually and try again."
+            return
+        fi
+    fi
+
+    print_info "Bringing down project containers (volumes preserved)..."
+    (cd "$SERVER_DIR" && docker compose down --remove-orphans 2>/dev/null) || true
+    sleep 2
+
+    # Verify no project containers are still running
+    refresh_container_names
+    for _c in "$WORLD_CONTAINER" "$AUTH_CONTAINER" "$DB_CONTAINER"; do
+        if [[ -n "$_c" ]] && container_running "$_c"; then
+            print_error "Container still running: ${_c} — cannot move safely."
+            print_info "Stop the server manually and try again."
+            return
+        fi
+    done
+
+    # ── Copy files ────────────────────────────────────────────────────
+    echo ""
+    print_info "Copying files to new location (this may take several minutes)..."
+    echo ""
+
+    # Re-validate immediately before the copy to close the TOCTOU window
+    # between the earlier checks and this point (a confirmation prompt, a
+    # `docker compose down`, and a `sleep 2` all elapse in between).
+    canon_src=$(realpath -m -- "$SERVER_DIR" 2>/dev/null || echo "$SERVER_DIR")
+    if [[ "$new_dir" == "$canon_src" || "$new_dir" == "$canon_src/"* || "$canon_src" == "$new_dir/"* ]]; then
+        print_error "Paths changed since validation — aborting move."
+        return
+    fi
+    if [[ -d "$new_dir" ]] && [[ -n "$(ls -A "$new_dir" 2>/dev/null)" ]]; then
+        print_error "Destination became non-empty: $new_dir — aborting move."
+        return
+    fi
+
+    local _dest_was_created=false
+    [[ ! -d "$new_dir" ]] && _dest_was_created=true
+
+    local copy_ok=false
+    if command -v rsync &>/dev/null; then
+        if rsync -a --info=progress2 --no-inc-recursive \
+                "$canon_src/" "$new_dir/"; then
+            copy_ok=true
+        fi
+    else
+        print_info "(rsync not found — falling back to cp -a)"
+        if mkdir -p "$new_dir" && cp -a "$canon_src/." "$new_dir/"; then
+            copy_ok=true
+        fi
+    fi
+
+    if [[ "$copy_ok" != true ]]; then
+        print_error "Copy failed. The original location is untouched."
+        print_info "Check disk space and permissions, then try again."
+        if [[ "$_dest_was_created" == true ]]; then
+            rm -rf "$new_dir" 2>/dev/null || true
+        fi
+        return
+    fi
+
+    # ── Verify ───────────────────────────────────────────────────────
+    if [[ ! -f "$new_dir/docker-compose.yml" ]]; then
+        print_error "Verification failed: docker-compose.yml not found in ${new_dir}."
+        print_info "The copy may be incomplete. Original location is untouched."
+        return
+    fi
+
+    # ── Preserve Docker Compose project name ─────────────────────────
+    # Compose defaults the project name to the directory basename. If the basename
+    # changed, pin it in .env so containers/volumes stay associated correctly.
+    if [[ "$old_basename" != "$new_basename" ]]; then
+        local env_file="$new_dir/.env"
+        if [[ -f "$env_file" ]] && grep -q "^COMPOSE_PROJECT_NAME=" "$env_file"; then
+            print_info "COMPOSE_PROJECT_NAME already set in ${env_file} — leaving unchanged."
+        else
+            printf '\nCOMPOSE_PROJECT_NAME=%s\n' "$old_basename" >> "$env_file"
+            print_success "Pinned COMPOSE_PROJECT_NAME=${old_basename} in ${env_file}"
+        fi
+    fi
+
+    print_success "Copy complete and verified: ${new_dir}"
+    echo ""
+
+    local old_dir="$canon_src"
+
+    # ── Update live session variables ────────────────────────────────
+    SERVER_DIR="$new_dir"
+    INGAME_COMMANDS_FILE="$SERVER_DIR/ingame-commands.txt"
+    # Reset sqlmod dirs so sqlmod_init() re-derives them from the new SERVER_DIR
+    SQLMOD_BASE_DIR=""
+    SQLMOD_MARKER_DIR=""
+    SQLMOD_CLONE_DIR=""
+    SQLMOD_CONFIG_DIR=""
+    SQLMOD_BACKUP_DIR=""
+    print_success "Session updated → using ${SERVER_DIR}"
+
+    echo ""
+
+    # ── Old location cleanup ─────────────────────────────────────────
+    echo -e "  ${YELLOW}Old location:${RST} ${CYAN}${old_dir}${RST}"
+    echo ""
+    echo -e "  ${WHITE}What should happen to the old directory?${RST}"
+    echo -e "  ${WHITE}1)${RST} Delete it and leave a symlink  ${DIM}(recommended — saves disk space, auto-detect works)${RST}"
+    echo -e "  ${WHITE}2)${RST} Leave a symlink only  ${DIM}(keep original files for now; old dir must be gone first)${RST}"
+    echo -e "  ${WHITE}3)${RST} Delete it (no symlink)"
+    echo -e "  ${WHITE}4)${RST} Leave it as-is"
+    echo ""
+    echo -ne "  ${WHITE}Choice [1-4]: ${RST}"
+    local old_choice; read -r old_choice
+
+    case "$old_choice" in
+        1)
+            if rm -rf "$old_dir" 2>/dev/null || sudo rm -rf "$old_dir" 2>/dev/null; then
+                if ln -s "$new_dir" "$old_dir" 2>/dev/null; then
+                    print_success "Deleted old directory and created symlink: ${old_dir} → ${new_dir}"
+                else
+                    print_warning "Old directory removed but symlink creation failed."
+                    print_info "To create it manually: ln -s \"$new_dir\" \"$old_dir\""
+                fi
+            else
+                print_error "Could not remove old directory — check permissions."
+                print_info "To do it manually: rm -rf \"$old_dir\" && ln -s \"$new_dir\" \"$old_dir\""
+            fi
+            ;;
+        2)
+            if [[ -e "$old_dir" || -L "$old_dir" ]]; then
+                print_warning "Old directory still exists — a symlink cannot be created at the same path."
+                print_info "Remove it first, then run:"
+                print_info "  ln -s \"$new_dir\" \"$old_dir\""
+            elif ln -s "$new_dir" "$old_dir" 2>/dev/null; then
+                print_success "Symlink created: ${old_dir} → ${new_dir}"
+                print_info "Original files still at ${old_dir} — free that space when ready."
+            else
+                print_warning "Could not create symlink."
+                print_info "To create it manually: ln -s \"$new_dir\" \"$old_dir\""
+            fi
+            ;;
+        3)
+            if rm -rf "$old_dir" 2>/dev/null || sudo rm -rf "$old_dir" 2>/dev/null; then
+                print_success "Old directory removed."
+                print_warning "wow-manage.sh scans \$HOME/wow-server* on next launch — this install won't be found automatically."
+                print_info "To restore auto-detection, create a symlink in a scanned location:"
+                print_info "  ln -s \"$new_dir\" \"\$HOME/$(basename "$old_dir")\""
+            else
+                print_error "Could not remove old directory — check permissions."
+            fi
+            ;;
+        *)
+            print_info "Old directory left unchanged."
+            print_warning "Two copies of the server files now exist — free up space when ready."
+            ;;
+    esac
+
+    echo ""
+    print_success "Move complete!"
+    echo -e "  ${DIM}Server files are now at: ${CYAN}${SERVER_DIR}${RST}"
+    echo -e "  ${DIM}Docker containers remain on the main disk and are unaffected.${RST}"
 }
 
 menu_server_maintenance() {
@@ -6726,7 +7896,8 @@ menu_server_maintenance() {
             _setup_screen
         fi
         print_header
-        printf "  ${GOLD}${BOLD}Server Maintenance${RST}\n"
+        print_install_info
+        printf "\n\n  ${GOLD}${BOLD}Server Maintenance${RST}\n"
         printf "  ${GOLD}──────────────────────────────────────────────────${RST}\n"
         printf "  ${WHITE}1)${RST} Repair install state\n"
         printf "  ${WHITE}2)${RST} Backup databases\n"
@@ -6735,12 +7906,16 @@ menu_server_maintenance() {
         printf "  ${WHITE}5)${RST} Fix: BattlePass NPC missing (entry 90100)\n"
         printf "  ${WHITE}6)${RST} Fix: BattlePass crash (remove duplicate CSMH require)\n"
         printf "  ${WHITE}7)${RST} Clean Docker cache / build artifacts\n"
+        printf "  ${WHITE}8)${RST} Update AzerothCore\n"
+        printf "  ${WHITE}9)${RST} Update all installed modules\n"
+        printf "  ${WHITE}M)${RST} Move server files to a new location\n"
         printf "  ${GOLD}──────────────────────────────────────────────────${RST}\n"
         printf "  ${DIM}  [ENTER] Back${RST}\n"
 
         local _tlines; _tlines=$_TERM_LINES
-        if ! _read_menu_input "$(( _tlines - 1 ))"; then
-            local _read_rc=$?
+        _read_menu_input "$(( _tlines - 1 ))"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -6754,8 +7929,11 @@ menu_server_maintenance() {
             5) fix_battlepass_npc; press_enter ;;
             6) fix_battlepass_csmh_crash; press_enter ;;
             7) cleanup_docker; press_enter ;;
+            8) update_azerothcore; press_enter ;;
+            9) update_all_modules; press_enter ;;
+            m) move_server_files; press_enter ;;
             "") return ;;
-            *) print_warning "Enter 1–7 or ENTER to go back."; press_enter ;;
+            *) print_warning "Enter 1-9, M, or ENTER to go back."; press_enter ;;
         esac
     done
 }
@@ -6912,8 +8090,9 @@ menu_configuration() {
         printf "  ${GOLD}──────────────────────────────────────────────────${RST}\n"
         printf "  ${DIM}  [ENTER] Back${RST}\n"
         local _tlines; _tlines=$_TERM_LINES
-        if ! _read_menu_input "$(( _tlines - 1 ))"; then
-            local _read_rc=$?
+        _read_menu_input "$(( _tlines - 1 ))"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -6926,7 +8105,7 @@ menu_configuration() {
             4)  show_ingame_commands ;;
             5)  rebuild_worldserver; press_enter ;;
             "")  return ;;
-            *)  print_warning "Enter C, 1–5 or ENTER to go back."; press_enter ;;
+            *)  print_warning "Enter C, 1-5 or ENTER to go back."; press_enter ;;
         esac
     done
 }
@@ -6946,8 +8125,9 @@ menu_server_modifications() {
         printf "  ${GOLD}──────────────────────────────────────────────────${RST}\n"
         printf "  ${DIM}  [ENTER] Back${RST}\n"
         local _tlines; _tlines=$_TERM_LINES
-        if ! _read_menu_input "$(( _tlines - 1 ))"; then
-            local _read_rc=$?
+        _read_menu_input "$(( _tlines - 1 ))"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -6957,7 +8137,7 @@ menu_server_modifications() {
             2)  menu_ale_scripts ;;
             3)  menu_sql_mods ;;
             "")  return ;;
-            *)  print_warning "Enter 1–3 or ENTER to go back."; press_enter ;;
+            *)  print_warning "Enter 1-3 or ENTER to go back."; press_enter ;;
         esac
     done
 }
@@ -6977,12 +8157,12 @@ menu_server_controls() {
         printf "  ${WHITE}4)${RST} Restart server\n"
         printf "  ${WHITE}5)${RST} View logs\n"
         printf "  ${WHITE}6)${RST} Attach to console\n"
-        printf "  ${WHITE}7)${RST} Server maintenance\n"
         printf "  ${GOLD}──────────────────────────────────────────────────${RST}\n"
         printf "  ${DIM}  [ENTER] Back${RST}\n"
         local _tlines; _tlines=$_TERM_LINES
-        if ! _read_menu_input "$(( _tlines - 1 ))"; then
-            local _read_rc=$?
+        _read_menu_input "$(( _tlines - 1 ))"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -6994,9 +8174,8 @@ menu_server_controls() {
             4)  server_restart; press_enter ;;
             5)  with_full_screen server_logs ;;
             6)  with_full_screen server_attach ;;
-            7)  menu_server_maintenance ;;
             "")  return ;;
-            *)  print_warning "Enter 1–7 or ENTER to go back."; press_enter ;;
+            *)  print_warning "Enter 1-6 or ENTER to go back."; press_enter ;;
         esac
     done
 }
@@ -7014,12 +8193,14 @@ main_menu() {
         printf "  ${WHITE}1)${RST} Configurations\n"
         printf "  ${WHITE}2)${RST} Server Modifications\n"
         printf "  ${WHITE}3)${RST} Server Controls\n"
+        printf "  ${WHITE}4)${RST} Server Maintenance\n"
         printf "  ${GOLD}──────────────────────────────────────────────────${RST}\n"
         printf "  ${GOLD} Q)${RST} Quit\n"
         local _tlines; _tlines=$_TERM_LINES
         local _irow=$(( _tlines - 1 ))
-        if ! _read_menu_input "$_irow"; then
-            local _read_rc=$?
+        _read_menu_input "$_irow"
+        local _read_rc=$?
+        if [ "$_read_rc" -ne 0 ]; then
             [ "$_read_rc" -eq 2 ] && continue
             return
         fi
@@ -7028,7 +8209,9 @@ main_menu() {
             1)  menu_configuration ;;
             2)  menu_server_modifications ;;
             3)  menu_server_controls ;;
+            4)  menu_server_maintenance ;;
             q)  echo ""; print_info "Goodbye!"; exit 0 ;;
+            *)  print_warning "Enter 1-4 or Q."; press_enter ;;
         esac
     done
 }

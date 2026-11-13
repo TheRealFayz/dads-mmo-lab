@@ -1,4 +1,4 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Dad's MMO Lab -- Windows Substrate Installer
@@ -119,7 +119,16 @@ function Clear-DistroStepMarkers {
 # =============================================================================
 function Assert-WindowsBuild {
     Write-Step "Checking Windows version..."
-    $build      = [System.Environment]::OSVersion.Version.Build
+    # Registry is more reliable than [Environment]::OSVersion.Version.Build,
+    # which can be shimmed or affected by compatibility-mode manifests.
+    $build = $null
+    try {
+        $build = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop).CurrentBuildNumber -as [int]
+    } catch { }
+    if (-not $build) {
+        # Fallback -- should never be needed but keeps the check non-fatal.
+        $build = [System.Environment]::OSVersion.Version.Build
+    }
     $Win11Build = 22621  # Win11 22H2
     $Win10Build = 19041  # Win10 2004
     Write-Diag "Build: $build  (Win10 min: $Win10Build  Win11 min: $Win11Build)"
@@ -290,12 +299,17 @@ function Register-Phase2Task {
 
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
 
+    # Use the full qualified identity (DOMAIN\User or AzureAD\User) so the task
+    # triggers and runs correctly on domain-joined and AAD-joined machines where
+    # $env:USERNAME alone is ambiguous.
+    $currentIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+
     $action    = New-ScheduledTaskAction -Execute 'powershell.exe' `
                      -Argument "-ExecutionPolicy Bypass -WindowStyle Normal -File `"$ScriptPath`" -ResumePhase2"
-    $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $currentIdentity
     $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 6) `
                      -RunOnlyIfNetworkAvailable:$false
-    $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel Highest
+    $principal = New-ScheduledTaskPrincipal -UserId $currentIdentity -RunLevel Highest
 
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
         -Settings $settings -Principal $principal -Force | Out-Null
@@ -309,6 +323,71 @@ function Register-Phase2Task {
 # =============================================================================
 function Invoke-Phase1 {
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+
+    # ── Early-exit guards: detect already-installed / in-progress states ──────
+    # Check 1: dml-arch already registered → install is complete (or Phase 2 just
+    # finished). Skip Phase 1 entirely to avoid a confusing re-run.
+    $existingDistros = (wsl -l --quiet 2>$null) -replace "`0", ""
+    if ($existingDistros | Where-Object { $_ -match "^${DmlDistroName}$" }) {
+        Write-Host ""
+        Write-Host "============================================================" -ForegroundColor Green
+        Write-Host "  DML is already installed" -ForegroundColor Green
+        Write-Host "============================================================" -ForegroundColor Green
+        Write-Host ""
+        Write-Host "  The '$DmlDistroName' environment is already set up." -ForegroundColor White
+        Write-Host "  Use the DML Launcher shortcut on your Desktop to get started," -ForegroundColor White
+        Write-Host "  or open a terminal and run:" -ForegroundColor White
+        Write-Host "    wsl -d $DmlDistroName" -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host "  To reinstall from scratch, first run:" -ForegroundColor DarkGray
+        Write-Host "    wsl --unregister $DmlDistroName" -ForegroundColor DarkGray
+        Write-Host "  then re-run this installer." -ForegroundColor DarkGray
+        Write-Host ""
+        return
+    }
+
+    # Check 2: Phase 2 scheduled task is still registered → Phase 2 hasn't started
+    # yet (it removes the task the moment it begins). Tell the user to log in/wait.
+    $p2Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($p2Task) {
+        # If the state file is also missing, Phase 1 never fully completed --
+        # this is a broken install, not a normal pending-reboot state.
+        if (-not (Test-Path $StateFile)) {
+            Write-Host ""
+            Write-Host "  A Phase 2 task is registered but the install state file is missing." -ForegroundColor Red
+            Write-Host "  This usually means a previous install was interrupted before completing Phase 1." -ForegroundColor Red
+            Write-Host ""
+            Write-Host "  To restart the installation from scratch, run:" -ForegroundColor DarkGray
+            Write-Host "    Unregister-ScheduledTask -TaskName '$TaskName' -Confirm:`$false" -ForegroundColor DarkGray
+            Write-Host "  then re-run this installer." -ForegroundColor DarkGray
+            Write-Host ""
+            return
+        }
+        Write-Host ""
+        Write-Host "  Phase 2 is scheduled to run automatically on your next login." -ForegroundColor Yellow
+        Write-Host "  If you just rebooted, log out and back in to trigger it." -ForegroundColor Yellow
+        Write-Host ""
+        Write-Host "  To restart Phase 1 from scratch instead, run:" -ForegroundColor DarkGray
+        Write-Host "    Unregister-ScheduledTask -TaskName '$TaskName' -Confirm:`$false" -ForegroundColor DarkGray
+        Write-Host "  then re-run this installer." -ForegroundColor DarkGray
+        Write-Host ""
+        return
+    }
+
+    # Check 3: Phase 2 is actively running right now (another powershell with
+    # -ResumePhase2 in its command line). Warn the user to wait.
+    $p2Active = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" `
+                    -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -like '*ResumePhase2*' }
+    if ($p2Active) {
+        Write-Host ""
+        Write-Host "  Phase 2 is currently running — installation is in progress." -ForegroundColor Yellow
+        Write-Host "  This can take 10-20 minutes. Please wait for it to complete." -ForegroundColor Yellow
+        Write-Host "  Check the other PowerShell window for progress details." -ForegroundColor White
+        Write-Host ""
+        return
+    }
+    # ─────────────────────────────────────────────────────────────────────────
 
     Write-Host ""
     Write-Host "============================================================" -ForegroundColor Cyan
@@ -329,10 +408,15 @@ function Invoke-Phase1 {
     Write-Host ""
     $defaultRoot = 'C:\DML'
     $rawInput    = Read-Host "  Install location (press Enter for $defaultRoot)"
-    $InstallRoot = if ([string]::IsNullOrWhiteSpace($rawInput)) { $defaultRoot } else { $rawInput.Trim().TrimEnd('\') }
-    if ($InstallRoot -notmatch '^[A-Za-z]:') {
-        Write-Fail "Install path must start with a drive letter (e.g., D:\DML).`nNetwork paths and relative paths are not supported by WSL."
+    $InstallRoot = if ([string]::IsNullOrWhiteSpace($rawInput)) { $defaultRoot } else { $rawInput.Trim() }
+    # Require a fully-qualified local drive path (e.g. D:\DML).
+    # '^[A-Za-z]:\\' rejects drive-relative paths like C:foo and bare drive roots
+    # like C: (which TrimEnd('\') would have silently produced from a C:\ entry).
+    if ($InstallRoot -notmatch '^[A-Za-z]:\\') {
+        Write-Fail "Install path must be an absolute drive path (e.g., D:\DML).`nNetwork paths and relative paths are not supported by WSL."
     }
+    # Strip trailing backslash only from non-root paths -- C:\ must stay as-is.
+    if ($InstallRoot.Length -gt 3) { $InstallRoot = $InstallRoot.TrimEnd('\') }
     Write-Diag "Install root: $InstallRoot"
     Write-Ok "Installing to: $InstallRoot"
     Write-Host ""
@@ -343,6 +427,9 @@ function Invoke-Phase1 {
     Assert-Internet
 
     Write-Step "Saving installer state..."
+    # Create the install root (and wsl sub-dir) eagerly so Phase 2 can never
+    # fail with a missing-parent error if the user deleted the folder between runs.
+    [System.IO.Directory]::CreateDirectory("$InstallRoot\wsl") | Out-Null
     Save-State -InstallRoot $InstallRoot
 
     $rebootNeeded = Enable-Wsl2Features
@@ -419,9 +506,11 @@ function Invoke-WslBash {
     # some Windows locale/codepage combinations injects a BOM or mis-encodes
     # characters before bash sees them. Writing raw UTF-8 bytes directly to the
     # WSL filesystem bypasses the encoding pipeline entirely.
-    $cleanScript = $Script.Replace("`r`n", "`n")
-    $tmpWin   = "$wslTmp\dml-step.sh"
-    $tmpLinux = '/tmp/dml-step.sh'
+    # A GUID suffix prevents collisions between concurrent or rapidly-retried runs.
+    $cleanScript = $Script -replace "`r`n|`r", "`n"
+    $id       = [guid]::NewGuid().ToString('N')
+    $tmpWin   = "$wslTmp\dml-step-$id.sh"
+    $tmpLinux = "/tmp/dml-step-$id.sh"
     [System.IO.File]::WriteAllBytes($tmpWin, [System.Text.UTF8Encoding]::new($false).GetBytes($cleanScript))
 
     # PS 5.1 with $ErrorActionPreference = 'Stop' promotes native-command stderr
@@ -436,9 +525,10 @@ function Invoke-WslBash {
         $exit = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevEap
+        # Best-effort cleanup in both success and failure paths.
+        Remove-Item $tmpWin -Force -ErrorAction SilentlyContinue
+        wsl -d $Distro -u $User -- rm -f -- "$tmpLinux" 2>$null | Out-Null
     }
-
-    wsl -d $Distro -u $User -- rm -f $tmpLinux | Out-Null
 
     Write-Diag "[$Label] exit code: $exit"
     return $exit
@@ -550,10 +640,13 @@ function Invoke-Phase2 {
         # it (the HOWTO tells low-RAM users to). Keep it, but check it isn't set
         # up in a way that will OOM a WoW build, and nudge toward the fix if so.
         $existing  = Get-Content $wslConfigPath -Raw
-        $curProc   = if ($existing -match '(?im)^\s*processors\s*=\s*(\d+)') { [int]$Matches[1] } else { $null }
-        $curSwapGB = if ($existing -match '(?im)^\s*swap\s*=\s*(\d+)')       { [int]$Matches[1] } else { $null }
+        $curProc   = if ($existing -match '(?im)^\s*processors\s*=\s*(\d+)')    { [int]$Matches[1] } else { $null }
+        $curSwapGB = if ($existing -match '(?im)^\s*swap\s*=\s*(\d+)')         { [int]$Matches[1] } else { $null }
+        $curMemGB  = if ($existing -match '(?im)^\s*memory\s*=\s*(\d+)\s*GB') { [int]$Matches[1] } else { $null }
         Write-Ok "Existing .wslconfig found -- keeping your settings (not overwriting)."
-        if (($null -ne $curProc -and $curProc -gt $wslCores) -or ($null -ne $curSwapGB -and $curSwapGB -lt $wslSwapGB)) {
+        if (($null -ne $curProc -and $curProc -gt $wslCores) -or
+            ($null -ne $curSwapGB -and $curSwapGB -lt $wslSwapGB) -or
+            ($null -ne $curMemGB  -and $curMemGB  -lt $wslRamGB)) {
             Write-Warn "Your .wslconfig may be too aggressive for compiling a WoW server on this PC."
             Write-Warn "If a build gets killed partway, set processors=$wslCores and swap=${wslSwapGB}GB in"
             Write-Warn "  $wslConfigPath, then run 'wsl --shutdown'. (See the HOWTO troubleshooting.)"
@@ -604,6 +697,8 @@ localhostForwarding=true
             }
         } else {
             Write-Diag "Using pre-existing 'archlinux' as import source"
+            Write-Host "  Found a leftover 'archlinux' distro from a previous install attempt." -ForegroundColor Yellow
+            Write-Host "  Reusing it as the import source -- no download needed." -ForegroundColor Yellow
         }
 
         # Brief init run to ensure the filesystem is fully unpacked before export
@@ -616,38 +711,88 @@ localhostForwarding=true
         }
 
         # bsdtar (used by wsl --export) cannot archive Unix socket files and hard-fails.
-        # Socket files are created by gpg-agent and other daemons during init and persist in
-        # the VHD after forced termination. Remove them while the distro is still live.
+        # Limit deletion to ephemeral runtime directories only (/run, /var/run, /tmp)
+        # rather than the whole filesystem -- live sockets in other locations are
+        # not created during a brief init run and don't need to be swept.
         Write-Diag "Removing socket files before export (bsdtar cannot archive sockets)..."
-        wsl -d archlinux -u root -- find / -xdev -type s -delete
+        wsl -d archlinux -u root -- bash -c 'find /run /var/run /tmp -xdev -type s -delete 2>/dev/null'
         Write-Diag "Socket cleanup exit code: $LASTEXITCODE"
 
         wsl --terminate archlinux
         Write-Diag "wsl --terminate archlinux exit code: $LASTEXITCODE"
 
+        # Brief pause so WSL fully releases the VHD lock before we export.
+        Start-Sleep -Seconds 3
+
         # Export archlinux → import as dml-arch
-        New-Item -ItemType Directory -Force -Path $WslDir | Out-Null
-        $TmpTar = "$env:TEMP\dml-arch-rootfs.tar"
+        # CreateDirectory is used instead of New-Item -Force because New-Item
+        # does not create missing parent directories and will throw if $InstallRoot
+        # (e.g. C:\DML) doesn't exist yet, producing a silent crash in the log.
+        [System.IO.Directory]::CreateDirectory($WslDir) | Out-Null
+        # Store the tar inside $InstallRoot (e.g. C:\DML) rather than $env:TEMP.
+        # On systems where the Windows username contains spaces, $env:TEMP may be
+        # stored as a Windows 8.3 short path (e.g. C:\Users\MEM~1\...) and if 8.3
+        # short-name generation is disabled that path doesn't exist, causing Remove-Item
+        # to throw even with -ErrorAction SilentlyContinue once EAP is restored to Stop.
+        # $InstallRoot is always a clean short drive path (e.g. C:\DML) with no spaces.
+        $TmpTar = "$InstallRoot\dml-arch-$([System.IO.Path]::GetRandomFileName()).tar"
 
         # Remove any leftover tar from a prior interrupted run -- wsl --export will not overwrite.
         Remove-Item $TmpTar -Force -ErrorAction SilentlyContinue
 
-        Write-Step "Exporting Arch Linux filesystem to temp tar..."
-        wsl --export archlinux $TmpTar
-        $exportExit = $LASTEXITCODE
-        Write-Diag "wsl --export exit code: $exportExit"
-        if ($exportExit -ne 0) {
-            Remove-Item $TmpTar -Force -ErrorAction SilentlyContinue
-            Write-Fail "Failed to export Arch Linux filesystem (exit $exportExit)."
+        # Remove any leftover VHD from a previously interrupted import BEFORE starting
+        # the export -- wsl --import fails immediately if ext4.vhdx already exists, which
+        # would waste the entire export time.
+        $staleVhd = "$WslDir\ext4.vhdx"
+        if (Test-Path $staleVhd) {
+            Write-Diag "Removing stale partial VHD from prior interrupted import: $staleVhd"
+            Remove-Item $staleVhd -Force -ErrorAction SilentlyContinue
         }
 
-        Write-Step "Importing as '$DmlDistroName' to $WslDir..."
-        wsl --import $DmlDistroName $WslDir $TmpTar
-        $importExit = $LASTEXITCODE
-        Remove-Item $TmpTar -Force -ErrorAction SilentlyContinue
+        Write-Step "Exporting Arch Linux filesystem to temp tar (this is silent -- may take 1-3 min)..."
+        Write-Host "  [Exporting Arch Linux to temp tar -- please wait, no progress bar...]" -ForegroundColor DarkGray
+        $exportExit = -1
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            wsl --export archlinux "$TmpTar"
+            $exportExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        Write-Diag "wsl --export exit code: $exportExit"
+        if ($exportExit -ne 0) {
+            try { Remove-Item $TmpTar -Force -ErrorAction SilentlyContinue } catch {}
+            Write-Fail ("Failed to export Arch Linux filesystem (exit $exportExit).`n" +
+                        "The 'archlinux' distro may be corrupt or locked by another process.`n" +
+                        "Try closing all WSL windows, then run: wsl --shutdown`n" +
+                        "If the problem persists, run: wsl --unregister archlinux`n" +
+                        "then re-run this installer to download a fresh copy.")
+        }
+
+        Write-Step "Importing as '$DmlDistroName' to $WslDir (this is silent -- may take 5-15 min)..."
+        Write-Host "  [Importing Arch Linux as dml-arch -- please wait, this can take 5-15 minutes...]" -ForegroundColor DarkGray
+        $importExit = -1
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            wsl --import "$DmlDistroName" "$WslDir" "$TmpTar"
+            $importExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+            # Wrap in try/catch: EAP is restored to Stop above, and on systems
+            # with 8.3 short-name paths disabled Remove-Item can throw a terminating
+            # ItemNotFoundException even with -ErrorAction SilentlyContinue.
+            try { Remove-Item $TmpTar -Force -ErrorAction SilentlyContinue } catch {}
+        }
         Write-Diag "wsl --import exit code: $importExit"
         if ($importExit -ne 0) {
-            Write-Fail "Failed to import Arch Linux as '$DmlDistroName' (exit $importExit)."
+            Write-Fail ("Failed to import Arch Linux as '$DmlDistroName' (exit $importExit).`n" +
+                        "Possible causes:`n" +
+                        "  - Not enough disk space in $WslDir`n" +
+                        "  - A partial VHD was left from a prior attempt (check $WslDir\ext4.vhdx)`n" +
+                        "  - WSL is in a bad state -- try: wsl --shutdown, then re-run this installer.`n" +
+                        "To clean up and retry: delete $WslDir, then re-run this installer.")
         }
 
         if (-not $archlinuxPreExisted) {
@@ -713,9 +858,11 @@ pacman -S --noconfirm --needed sudo
 if id dml &>/dev/null; then
     echo "[arch] User 'dml' already exists"
 else
-    useradd -m -G wheel dml
+    useradd -m dml
     echo "[arch] User 'dml' created"
 fi
+# Ensure wheel membership regardless of whether user pre-existed
+usermod -aG wheel dml
 mkdir -p /etc/sudoers.d
 echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/wheel
 chmod 0440 /etc/sudoers.d/wheel
@@ -738,8 +885,29 @@ echo "[arch] sudo configured"
 
         $exit8c = Invoke-WslBash -Distro $DmlDistroName -User root -Label 'wsl.conf' -Script @'
 set -euo pipefail
-printf '[boot]\nsystemd=true\n\n[user]\ndefault=dml\n' > /etc/wsl.conf
-echo "[arch] /etc/wsl.conf written"
+# Merge [boot] systemd=true and [user] default=dml into /etc/wsl.conf without
+# destroying any existing user settings (e.g. automount, network, interop).
+conf=/etc/wsl.conf
+
+# Helper: set or add a key under a given section, leaving other sections intact.
+set_wsl_conf() {
+    local section="$1" key="$2" value="$3"
+    if grep -qE "^\[${section}\]" "$conf" 2>/dev/null; then
+        if grep -qE "^${key}\s*=" "$conf" 2>/dev/null; then
+            sed -i "s|^${key}\s*=.*|${key}=${value}|" "$conf"
+        else
+            sed -i "/^\[${section}\]/a ${key}=${value}" "$conf"
+        fi
+    else
+        printf '\n[%s]\n%s=%s\n' "$section" "$key" "$value" >> "$conf"
+    fi
+}
+
+touch "$conf"
+set_wsl_conf boot    systemd true
+set_wsl_conf user    default dml
+echo "[arch] /etc/wsl.conf updated (systemd=true, default=dml)"
+cat /etc/wsl.conf
 '@
         if ($exit8c -ne 0) {
             Write-Fail "Failed to write /etc/wsl.conf (exit $exit8c)."
@@ -1648,6 +1816,10 @@ chmod 0755 /usr/local/bin/dml
 echo "[phase3] Verifying dml CLI..."
 dml version
 
+echo "[phase3] Creating games directory..."
+mkdir -p /home/dml/games
+chown dml:dml /home/dml/games
+
 echo "[phase3] Done"
 "@
         if ($exit10 -ne 0) {
@@ -1723,7 +1895,11 @@ exit 0
 
     $CscPath = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (-not (Test-Path $CscPath)) {
-        Write-Warn "csc.exe not found at $CscPath -- skipping launcher (DML environment still fully works)."
+        # Fall back to the 32-bit framework path (present on all Windows 10/11 installs)
+        $CscPath = Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+    }
+    if (-not (Test-Path $CscPath)) {
+        Write-Warn "csc.exe not found in .NET Framework 4.x paths -- skipping launcher (DML environment still fully works)."
     } else {
             $LauncherCs  = "$LauncherDir\DML-Launcher.cs"
             $LauncherExe = "$LauncherDir\DML-Launcher.exe"
@@ -2639,13 +2815,17 @@ class TrayApp : ApplicationContext
                     $wshShell = New-Object -ComObject WScript.Shell
 
                     $desktopLnk = $wshShell.CreateShortcut("$env:USERPROFILE\Desktop\DML Launcher.lnk")
-                    $desktopLnk.TargetPath = $LauncherExe
+                    $desktopLnk.TargetPath      = $LauncherExe
+                    $desktopLnk.WorkingDirectory = $LauncherDir
+                    $desktopLnk.IconLocation    = "$IcoPath,0"
                     $desktopLnk.Save()
                     Write-Ok "Desktop shortcut created"
 
                     $startupDir = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
                     $startupLnk = $wshShell.CreateShortcut("$startupDir\DML Launcher.lnk")
-                    $startupLnk.TargetPath = $LauncherExe
+                    $startupLnk.TargetPath      = $LauncherExe
+                    $startupLnk.WorkingDirectory = $LauncherDir
+                    $startupLnk.IconLocation    = "$IcoPath,0"
                     $startupLnk.Save()
                     Write-Ok "Added DML Launcher to Windows startup"
                 } catch {
@@ -2696,7 +2876,12 @@ class TrayApp : ApplicationContext
     try {
         Set-Service -Name iphlpsvc -StartupType Automatic -ErrorAction Stop
         Start-Service -Name iphlpsvc -ErrorAction Stop
-        Write-Diag "IP Helper service (iphlpsvc) running, startup Automatic"
+        $svcStatus = (Get-Service iphlpsvc -ErrorAction SilentlyContinue).Status
+        if ($svcStatus -eq 'Running') {
+            Write-Diag "IP Helper service (iphlpsvc) running, startup Automatic"
+        } else {
+            Write-Warn "IP Helper service started but is not in Running state (status: $svcStatus) -- LAN portproxy may not work."
+        }
     } catch {
         Write-Warn "Could not configure the IP Helper service: $($_.Exception.Message)"
         Write-Warn "LAN play may not work until it is started (services.msc -> IP Helper)."
@@ -2706,10 +2891,32 @@ class TrayApp : ApplicationContext
     # IPv4 default gateway (WSL/Hyper-V virtual switches never have one).
     $lanIp = $null
     try {
+        # Filter out virtual/VPN/Hyper-V adapters by description keywords and prefer
+        # private-range addresses so a VPN or Hyper-V virtual switch doesn't win.
         $nic = Get-NetIPConfiguration |
-            Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } |
+            Where-Object {
+                $_.IPv4DefaultGateway -ne $null -and
+                $_.NetAdapter.Status -eq 'Up' -and
+                $_.NetAdapter.InterfaceDescription -notmatch 'Virtual|Hyper-V|TAP|VPN|Tunnel|Loopback|Teredo|WAN Miniport|isatap|6to4'
+            } |
+            Where-Object {
+                # Must have a private-range IPv4 address (10.x, 172.16-31.x, 192.168.x.x)
+                ($_.IPv4Address | Where-Object {
+                    $a = $_.IPAddress
+                    $a -match '^10\.' -or
+                    ($a -match '^172\.(\d+)\.' -and [int]$Matches[1] -ge 16 -and [int]$Matches[1] -le 31) -or
+                    $a -match '^192\.168\.'
+                })
+            } |
             Select-Object -First 1
-        if ($nic) { $lanIp = ($nic.IPv4Address | Select-Object -First 1).IPAddress }
+        if ($nic) {
+            $lanIp = ($nic.IPv4Address | Where-Object {
+                $a = $_.IPAddress
+                $a -match '^10\.' -or
+                ($a -match '^172\.(\d+)\.' -and [int]$Matches[1] -ge 16 -and [int]$Matches[1] -le 31) -or
+                $a -match '^192\.168\.'
+            } | Select-Object -First 1).IPAddress
+        }
     } catch { }
     if ($lanIp) {
         Write-Diag "LAN IP detected: $lanIp"
@@ -2745,12 +2952,29 @@ class TrayApp : ApplicationContext
         $ruleName = "DML LAN Play (TCP $port)"
         try {
             $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+            $needsCreate = $false
             if (-not $existing) {
+                $needsCreate = $true
+            } else {
+                # Validate the existing rule has the correct port, profile, direction, and action.
+                $existingFilter  = $existing | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue
+                $existingProfile = $existing.Profile
+                $portOk    = $existingFilter -and ($existingFilter.LocalPort -eq $port -or $existingFilter.LocalPort -eq "$port")
+                $profileOk = ($existingProfile -band 6) -eq 6   # Domain(2) + Private(4) = 6
+                $actionOk  = $existing.Action -eq 'Allow'
+                $dirOk     = $existing.Direction -eq 'Inbound'
+                if (-not ($portOk -and $profileOk -and $actionOk -and $dirOk)) {
+                    Write-Diag "Firewall rule '$ruleName' exists but is misconfigured -- recreating"
+                    Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+                    $needsCreate = $true
+                } else {
+                    Write-Diag "Firewall rule already correct: $ruleName"
+                }
+            }
+            if ($needsCreate) {
                 New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Action Allow `
                     -Protocol TCP -LocalPort $port -Profile Domain,Private | Out-Null
                 Write-Ok "Firewall: allow inbound TCP $port (home/work networks only)"
-            } else {
-                Write-Diag "Firewall rule already present: $ruleName"
             }
         } catch {
             Write-Warn "Firewall rule for TCP $port failed: $($_.Exception.Message)"
@@ -2780,7 +3004,7 @@ class TrayApp : ApplicationContext
     Write-Host "============================================================" -ForegroundColor Green
     Write-Host ""
     Write-Host "  Installed inside WSL2 (dml-arch):" -ForegroundColor White
-    Write-Host "    Arch Linux  +  systemd  +  Docker Engine  +  dml CLI v2.1" -ForegroundColor Green
+    Write-Host "    Arch Linux  +  systemd  +  Docker Engine  +  dml CLI v2.6.0" -ForegroundColor Green
     Write-Host "  Install location: $InstallRoot" -ForegroundColor DarkGray
     Write-Host ""
     if (Test-Path "$env:USERPROFILE\Desktop\DML Launcher.lnk") {
@@ -2816,9 +3040,14 @@ try {
     if (-not $Script:FailReported) {
         Write-Host ""
         Write-Host "[FAIL] $($_.Exception.Message)" -ForegroundColor Red
+        # Also write to log so the crash is visible when the user shares their log.
+        # Use a fallback path in case $LogFile was never set (very early crash).
+        $effectiveLog = if ($LogFile) { $LogFile } else { "$env:LOCALAPPDATA\DML\install-fallback.log" }
+        try { Add-Content -Path $effectiveLog -Value "$(Get-Date -Format 'HH:mm:ss') [FAIL] $($_.Exception.Message)" } catch {}
     }
     Write-Host ""
     Write-Host "  Installation stopped. Share this log if you need help:" -ForegroundColor Yellow
-    Write-Host "  $LogFile" -ForegroundColor Yellow
+    $effectiveLog = if ($LogFile) { $LogFile } else { "$env:LOCALAPPDATA\DML\install-fallback.log" }
+    Write-Host "  $effectiveLog" -ForegroundColor Yellow
     exit 1
 }
